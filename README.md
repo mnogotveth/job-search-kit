@@ -19,8 +19,8 @@
 ## Быстрый старт
 
 ```bash
-git clone https://github.com/<user>/job-search.git
-cd job-search
+git clone https://github.com/mnogotveth/job-search-kit.git
+cd job-search-kit
 
 # 1. профиль: резюме и правила для агентов
 cp -R examples/profile profile
