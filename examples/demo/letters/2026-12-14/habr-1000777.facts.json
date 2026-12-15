@@ -1,0 +1,35 @@
+{
+ "checked": "2026-12-14",
+ "claims": [
+  {
+   "text": "около 3 лет пишу бэкенд на Django, DRF и FastAPI",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "Около 3 лет пишу бэкенд на Python: Django, DRF, FastAPI"
+  },
+  {
+   "text": "делаю интеграции с картами и платёжным шлюзом",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "интеграции с картами и платёжным шлюзом"
+  },
+  {
+   "text": "ускорила отчёт по заказам с 40 до 4 секунд",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "Ускорила отчёт по заказам с 40 до 4 секунд"
+  },
+  {
+   "text": "подняла покрытие с 30% до 75%",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "Подняла покрытие тестами с 30% до 75%"
+  },
+  {
+   "text": "Вела команду из трёх разработчиков",
+   "status": "removed",
+   "source": "",
+   "quote": ""
+  }
+ ]
+}

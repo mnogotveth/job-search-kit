@@ -1,0 +1,289 @@
+[
+ {
+  "file": "inbox/2026-12-14/hh-501001.md",
+  "score": 8.6,
+  "verdict": "откликаться",
+  "why": "Почти полное совпадение: Django, DRF, PostgreSQL и Celery, как в «Пример Логистика». Тот же домен доставки, офис в вашем городе. Kubernetes только плюсом.",
+  "match": [
+   "Python",
+   "Django",
+   "DRF",
+   "PostgreSQL",
+   "Celery",
+   "Redis",
+   "Docker",
+   "pytest"
+  ],
+  "gaps": [
+   "Kubernetes"
+  ],
+  "pros": [
+   "Ваш домен: доставка и курьеры",
+   "Гибрид в Казани",
+   "Вилка в ваших ожиданиях"
+  ],
+  "risks": [
+   "Два дня в офисе обязательны",
+   "Ответы на 2 вопроса анкеты"
+  ],
+  "requirements": [
+   {
+    "text": "Python от 2 лет",
+    "ok": true,
+    "note": "около 3 лет"
+   },
+   {
+    "text": "Django, DRF, PostgreSQL",
+    "ok": true,
+    "note": "Пример Логистика"
+   },
+   {
+    "text": "Redis, Celery",
+    "ok": true,
+    "note": "кэш и фоновые задачи"
+   },
+   {
+    "text": "Docker на уровне compose",
+    "ok": true,
+    "note": "навыки"
+   },
+   {
+    "text": "Тесты на pytest",
+    "ok": true,
+    "note": "покрытие с 30% до 75%"
+   },
+   {
+    "text": "Kubernetes",
+    "ok": false,
+    "note": "нет в резюме · плюс, не обязательно"
+   }
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/habr-1000777.md",
+  "score": 8.1,
+  "verdict": "откликаться",
+  "why": "FastAPI, PostgreSQL и Redis есть в резюме, e-commerce в доменах-плюсах. Полная удалёнка. Kafka только плюсом.",
+  "match": [
+   "Python",
+   "FastAPI",
+   "PostgreSQL",
+   "Redis",
+   "REST API",
+   "pytest"
+  ],
+  "gaps": [
+   "Kafka"
+  ],
+  "pros": [
+   "Удалёнка",
+   "E-commerce",
+   "Интеграции по REST API, как в прошлом опыте"
+  ],
+  "risks": [
+   "Про команду мало деталей"
+  ],
+  "requirements": [
+   {
+    "text": "Python 3.10+, FastAPI или Django",
+    "ok": true,
+    "note": "оба есть"
+   },
+   {
+    "text": "PostgreSQL, планы запросов",
+    "ok": true,
+    "note": "ускорила отчёт с 40 до 4 секунд"
+   },
+   {
+    "text": "Redis",
+    "ok": true,
+    "note": "кэш в Redis"
+   },
+   {
+    "text": "pytest",
+    "ok": true,
+    "note": "навыки"
+   },
+   {
+    "text": "Kafka",
+    "ok": false,
+    "note": "нет в резюме · плюс"
+   }
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/getmatch-40123.md",
+  "score": 7.4,
+  "verdict": "откликаться",
+  "why": "Стек совпадает: FastAPI и PostgreSQL. Платежей и Kafka в резюме нет, это стоит честно сказать в письме. Удалёнка, хорошая вилка.",
+  "match": [
+   "Python",
+   "FastAPI",
+   "PostgreSQL",
+   "Docker"
+  ],
+  "gaps": [
+   "Kafka",
+   "CI/CD"
+  ],
+  "pros": [
+   "Удалёнка",
+   "Вилка выше среднего"
+  ],
+  "risks": [
+   "Дежурства раз в 6 недель",
+   "Тестовое на 4-6 часов",
+   "Платежи: новая область"
+  ],
+  "requirements": [
+   {
+    "text": "Python от 3 лет",
+    "ok": true,
+    "note": "около 3 лет"
+   },
+   {
+    "text": "FastAPI или Django",
+    "ok": true,
+    "note": "оба есть"
+   },
+   {
+    "text": "PostgreSQL: индексы, транзакции",
+    "ok": true,
+    "note": "индексы для отчёта"
+   },
+   {
+    "text": "Kafka или RabbitMQ",
+    "ok": false,
+    "note": "нет в резюме"
+   },
+   {
+    "text": "Docker, CI/CD",
+    "ok": false,
+    "note": "Docker есть, CI/CD нет в резюме"
+   }
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/geekjob-6c00aa00bb00cc00dd00ee01.md",
+  "score": 6.2,
+  "verdict": "можно",
+  "why": "Стек подходит, логистика в доменах-плюсах. Минус: офис в Москве 5 дней в неделю, балл снижен за город.",
+  "match": [
+   "Python",
+   "Django",
+   "PostgreSQL",
+   "Celery"
+  ],
+  "gaps": [
+   "офис в Москве"
+  ],
+  "pros": [
+   "Логистика",
+   "Помогают с переездом"
+  ],
+  "risks": [
+   "Переезд в Москву"
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/tg-job_python-9001.md",
+  "score": 5.5,
+  "verdict": "можно",
+  "why": "Celery, Redis и PostgreSQL совпадают. Зарплата не указана, про компанию почти ничего.",
+  "match": [
+   "Python",
+   "Celery",
+   "Redis",
+   "PostgreSQL"
+  ],
+  "gaps": [
+   "aiohttp"
+  ],
+  "pros": [
+   "Удалёнка"
+  ],
+  "risks": [
+   "Нет зарплаты",
+   "Мало данных о компании"
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/hirehi-60001.md",
+  "score": 4.2,
+  "verdict": "мимо",
+  "why": "Ищут senior с 6+ годами и опытом руководства. Kubernetes, Kafka, Go и ClickHouse в пробелах. Пока рано.",
+  "match": [
+   "Python"
+  ],
+  "gaps": [
+   "Kubernetes",
+   "Kafka",
+   "Go",
+   "ClickHouse",
+   "6+ лет"
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/hh-501002.md",
+  "score": 3.0,
+  "verdict": "мимо",
+  "why": "Другой язык: нужен Go от 3 лет.",
+  "match": [
+   "PostgreSQL"
+  ],
+  "gaps": [
+   "Go",
+   "gRPC",
+   "Kubernetes"
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/tg-job_python-9002.md",
+  "score": 1.5,
+  "verdict": "подозрительно",
+  "why": "Нет компании, обещают большой доход без опыта и просят оплатить обучение через бота.",
+  "match": [],
+  "gaps": [],
+  "risks": [
+   "Просят деньги",
+   "Нет компании"
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/kwork-777001.md",
+  "score": 8.0,
+  "verdict": "брать",
+  "why": "Похоже на ваш бот записи для салона на aiogram с админкой на Django. Понятное ТЗ, срок реальный.",
+  "match": [
+   "Python",
+   "aiogram",
+   "Django",
+   "Telegram-боты"
+  ],
+  "gaps": [],
+  "pros": [
+   "Почти готовый опыт",
+   "Понятное ТЗ"
+  ],
+  "risks": [
+   "Бюджет небольшой за админку"
+  ]
+ },
+ {
+  "file": "inbox/2026-12-14/flru-555001.md",
+  "score": 7.0,
+  "verdict": "брать",
+  "why": "Как ваш парсер цен маркетплейса с выгрузкой в Google Sheets. Риск: защита от парсинга у маркетплейса.",
+  "match": [
+   "Python",
+   "Парсинг"
+  ],
+  "gaps": [],
+  "pros": [
+   "Похожий проект уже был"
+  ],
+  "risks": [
+   "Антибот-защита на сайте"
+  ]
+ }
+]

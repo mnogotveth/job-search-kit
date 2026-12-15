@@ -1,0 +1,41 @@
+{
+ "checked": "2026-12-14",
+ "claims": [
+  {
+   "text": "около 3 лет пишу бэкенд на Python",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "Около 3 лет пишу бэкенд на Python: Django, DRF, FastAPI, PostgreSQL, Celery."
+  },
+  {
+   "text": "делаю API для мобильного приложения курьеров на Django и DRF",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "Сервис доставки на Django и DRF: API для мобильного приложения курьеров"
+  },
+  {
+   "text": "Ускорила отчёт по заказам с 40 до 4 секунд",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "Ускорила отчёт по заказам с 40 до 4 секунд: убрала N+1, добавила индексы и кэш в Redis."
+  },
+  {
+   "text": "Фоновые задачи на Celery у меня тоже есть: рассылки и пересчёт тарифов",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "Фоновые задачи на Celery: рассылки, пересчёт тарифов."
+  },
+  {
+   "text": "Подняла покрытие тестами с 30% до 75% на pytest",
+   "status": "confirmed",
+   "source": "profile/resume-short.md · Опыт",
+   "quote": "Подняла покрытие тестами с 30% до 75% (pytest, factory_boy)."
+  },
+  {
+   "text": "Настраивала деплой сервисов в Kubernetes",
+   "status": "unconfirmed",
+   "source": "",
+   "quote": ""
+  }
+ ]
+}
