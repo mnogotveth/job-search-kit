@@ -454,7 +454,10 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;str
 .col-h .r{margin-left:auto;color:var(--faint);display:flex}
 .col-h .r svg{width:16px;height:16px}
 .col-b{overflow:auto;display:flex;flex-direction:column;gap:8px;padding:1px}
-.tc{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:11px 12px;box-shadow:0 1px 2px rgba(0,0,0,.04);cursor:grab}
+.tc{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:11px 12px;box-shadow:0 1px 2px rgba(0,0,0,.04);cursor:pointer}
+.tc:active{cursor:grabbing}
+.tc:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.tc.sel{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-soft)}
 .tc:hover{border-color:var(--line-strong)}
 .tc .tt{display:flex;gap:10px;align-items:flex-start}
 .tc .tt div{flex:1;min-width:0}
@@ -860,3 +863,21 @@ details.fold>summary .sect-t{margin:0}
 .outnote span{line-height:1.5}
 #obAI{margin-top:0}
 @media (max-width:760px){.modes{grid-template-columns:1fr}}
+
+/* карточка отклика: боковая панель */
+.drawer{position:fixed;inset:0;z-index:40}
+.drawer[hidden]{display:none}
+.dr-back{position:absolute;inset:0;background:rgba(15,18,24,.32)}
+.dr-panel{position:absolute;top:0;right:0;bottom:0;width:min(640px,100vw);background:var(--surface);border-left:1px solid var(--line);box-shadow:-16px 0 40px rgba(0,0,0,.2);overflow:auto;animation:drIn .18s ease-out}
+@keyframes drIn{from{transform:translateX(28px);opacity:.5}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.dr-panel{animation:none}}
+.dr-h{display:flex;gap:14px;align-items:flex-start;padding:20px 24px 16px;position:sticky;top:0;z-index:2;background:var(--surface);border-bottom:1px solid var(--line2)}
+.dr-h small.co{display:block;font-size:12.5px;color:var(--muted)}
+.dr-h h2{margin:3px 0 0;font-size:19px;line-height:1.3;overflow-wrap:anywhere}
+.dr-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;align-items:center}
+.dr-x{flex:none}
+.tline{list-style:none;margin:0;padding:0;display:grid;gap:9px}
+.tline li{display:flex;align-items:center;gap:9px;font-size:13.5px}
+.tline li svg{width:15px;height:15px;color:var(--muted);flex:none}
+.tline li b{margin-left:auto;font-weight:500;color:var(--muted);text-align:right}
+.tline li.hot,.tline li.hot b,.tline li.hot svg{color:var(--sus)}

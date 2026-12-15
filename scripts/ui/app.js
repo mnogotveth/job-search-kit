@@ -165,8 +165,8 @@ function renderSide() {
   if (go.length) rows.push(`<a href="#feed"><span class="dot"></span><span class="t">${go.length} ${plural(go.length, "стоит", "стоят", "стоят")} откликнуться</span></a>`);
   if (unseen) rows.push(`<a href="#feed"><span class="dot mid"></span><span class="t">${unseen} ещё не ${plural(unseen, "открыта", "открыты", "открыты")}</span></a>`);
   if (todo.length) rows.push(`<a href="#letters"><span class="dot acc"></span><span class="t">${todo.length} ${plural(todo.length, "письмо готово", "письма готовы", "писем готово")}</span></a>`);
-  remind.slice(0, 2).forEach(a => rows.push(`<a href="#tracker"><span class="dot sus"></span><span class="t">Напомнить «${esc(a.company || a.title)}»</span></a>`));
-  interviews.slice(0, 2).forEach(a => rows.push(`<a href="#tracker"><span class="dot mid"></span><span class="t">Интервью: ${esc(a.company || a.title)}${a.interview ? ", " + esc(a.interview) : ""}</span></a>`));
+  remind.slice(0, 2).forEach(a => rows.push(`<a href="#tracker/${encodeURIComponent(a.id)}"><span class="dot sus"></span><span class="t">Напомнить «${esc(a.company || a.title)}»</span></a>`));
+  interviews.slice(0, 2).forEach(a => rows.push(`<a href="#tracker/${encodeURIComponent(a.id)}"><span class="dot mid"></span><span class="t">Интервью: ${esc(a.company || a.title)}${a.interview ? ", " + esc(a.interview) : ""}</span></a>`));
   $("#today").innerHTML = rows.join("") || `<a class="faint" href="#feed"><span class="dot no"></span><span class="t">Пока тихо</span></a>`;
   const c = s.claude, mode = s.gen.mode || "claude";
   const ai = mode === "none" ? `<span class="dot no"></span><span><b>Без ИИ</b> · балл по словам</span>`
@@ -188,6 +188,7 @@ function route() {
   if (/^onboarding(-\d)?$/.test(h)) { scr = "onboarding"; arg = h.split("-")[1] || "1"; }
   else if (h.startsWith("letter/")) { scr = "letter"; arg = h.slice(7); }
   else if (h.startsWith("feed/")) { scr = "feed"; arg = h.slice(5); }
+  else if (h.startsWith("tracker/")) { scr = "tracker"; arg = h.slice(8); }
   else if (["feed", "letters", "tracker", "settings"].includes(h)) scr = h;
   if (S.screen === "letter" && S.dirty && !(scr === "letter" && arg === (S.letter || {}).path)) {
     if (!confirm("Письмо изменено и не сохранено. Уйти без сохранения?")) {
@@ -198,13 +199,14 @@ function route() {
     S.dirty = false;
   }
   S.screen = scr;
+  if (scr !== "tracker" || !arg) closeApp(true);
   $$(".screen").forEach(s => s.classList.toggle("on", s.id === "s-" + scr));
   const nav = scr === "letter" ? "letters" : scr;
   $$(".nav a").forEach(a => a.classList.toggle("on", a.dataset.nav === nav));
   if (scr === "feed") showFeed(arg);
   else if (scr === "letters") renderLetters();
   else if (scr === "letter") openLetter(arg);
-  else if (scr === "tracker") renderTracker();
+  else if (scr === "tracker") { renderTracker(); if (arg) openApp(arg); }
   else if (scr === "settings") loadSettings();
   else if (scr === "onboarding") showOnb(+arg);
 }
@@ -858,13 +860,16 @@ function tcard(a) {
   if (g === "remind") chip = `<span class="remind hot" title="Ответа нет 5 рабочих дней, напоминание стоит с ${dlong(a.remind)}">${svg("bell")}Ответа нет 5 рабочих дней · пора напомнить</span>`;
   else if (g === "wait" && a.remind) chip = `<span class="remind">${svg("bell")}напомнить ${dshort(a.remind)}</span>`;
   else if (a.interview) chip = `<span class="remind">${svg("clock")}${esc(a.interview)}</span>`;
-  const opts = `<option value="" ${a.status ? "" : "selected"}>${a.in_tracker ? "без статуса" : "нет в трекере"}</option>` + S.statuses.map(s => `<option ${s === a.status ? "selected" : ""}>${esc(s)}</option>`).join("") + (a.status && !S.statuses.includes(a.status) ? `<option selected>${esc(short(a.status, 40))}</option>` : "");
-  return `<div class="tc ${g === "remind" ? "hot" : ""}" draggable="true" data-id="${esc(a.id)}">
+  const opts = statusOpts(a);
+  return `<div class="tc ${g === "remind" ? "hot" : ""} ${APP_OPEN === a.id ? "sel" : ""}" draggable="true" tabindex="0" data-id="${esc(a.id)}" title="Открыть карточку отклика">
     <div class="tt"><div><small class="co">${esc(a.company || a.source || "компания не указана")}</small><b>${esc(a.title || "без названия")}</b></div>${a.score != null ? ring(a.score, vcls(a.verdict), "sm", a.score_src) : ""}</div>
     <div class="tm">${line}</div>
     <div class="tf"><select class="sel-mini" data-st title="Статус в tracker.csv">${opts}</select>${chip}<span class="links">${a.letters.length ? `<a href="#letter/${encodeURIComponent(a.letters[0])}">Письмо</a>` : ""}${safeUrl(a.url) ? `<a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">Вакансия</a>` : ""}</span></div>
     <div class="note ${a.notes ? "" : "empty-n"}" data-note title="Нажмите, чтобы изменить">${a.notes ? esc(a.notes) : "добавить заметку"}</div>
   </div>`;
+}
+function statusOpts(a) {
+  return `<option value="" ${a.status ? "" : "selected"}>${a.in_tracker ? "без статуса" : "нет в трекере"}</option>` + S.statuses.map(s => `<option ${s === a.status ? "selected" : ""}>${esc(s)}</option>`).join("") + (a.status && !S.statuses.includes(a.status) ? `<option selected>${esc(short(a.status, 40))}</option>` : "");
 }
 function renderStats(base) {
   const today = todayISO();
@@ -890,7 +895,8 @@ function renderStats(base) {
   $$("#tStats [data-find]").forEach(x => x.onclick = e => {
     e.preventDefault();
     const el = $(`.tc[data-id="${CSS.escape(x.dataset.find)}"]`);
-    if (el) { el.scrollIntoView({block: "center", behavior: "smooth"}); el.animate([{boxShadow: "0 0 0 3px var(--acc)"}, {boxShadow: "none"}], {duration: 1400}); }
+    if (el) el.scrollIntoView({block: "center", behavior: "smooth"});
+    showApp(x.dataset.find);
   });
 }
 /* добавить отклик вручную: строка в tracker.csv через тот же /api/status */
@@ -923,7 +929,7 @@ async function setApp(a, body) {
     await api("/api/status", {url: a.url, letters: a.letters, rowkey: a.rowkey, title: a.title, company: a.company, source: a.source, date: a.date, ...body});
     await loadApps();
     renderSide();
-    if (S.screen === "tracker") renderTracker();
+    if (S.screen === "tracker") { renderTracker(); if (APP_OPEN) openApp(APP_OPEN); }
     if (body.status !== undefined) toast(body.status ? "Статус: " + body.status : "Статус снят");
     loadItems().catch(() => {});
   } catch (e) { fail(e); }
@@ -934,6 +940,8 @@ function bindBoard() {
     const a = byId(el.dataset.id);
     el.ondragstart = e => { e.dataTransfer.setData("text/plain", a.id); el.classList.add("drag"); };
     el.ondragend = () => el.classList.remove("drag");
+    el.onclick = e => { if (!e.target.closest("select,a,button,textarea,input,[data-note]")) showApp(a.id); };
+    el.onkeydown = e => { if (e.key === "Enter" && e.target === el) showApp(a.id); };
     $("[data-st]", el).onchange = e => setApp(a, {status: e.target.value});
     const note = $("[data-note]", el);
     note.onclick = () => {
@@ -954,6 +962,101 @@ function bindBoard() {
       if (a && colOf(a) !== col.dataset.col) setApp(a, {status: DROP[col.dataset.col]});
     };
   });
+}
+
+/* ---------- карточка отклика: боковая панель (#tracker/<id>) ---------- */
+let APP_OPEN = "", APP_DET = {id: "", det: null};
+function showApp(id) {
+  const want = "#tracker/" + encodeURIComponent(id);
+  if (location.hash !== want) history.pushState(null, "", want);
+  openApp(id);
+}
+function drawer() {
+  let d = $("#appDrawer");
+  if (!d) {
+    d = document.createElement("div");
+    d.id = "appDrawer"; d.className = "drawer"; d.hidden = true;
+    d.innerHTML = `<div class="dr-back"></div><aside class="dr-panel" role="dialog" aria-modal="true" aria-label="Карточка отклика"></aside>`;
+    document.body.appendChild(d);
+    $(".dr-back", d).onclick = () => closeApp();
+  }
+  return d;
+}
+function closeApp(silent) {
+  const d = $("#appDrawer");
+  const was = APP_OPEN;
+  if (d) d.hidden = true;
+  APP_OPEN = "";
+  if (was) $$("#board .tc.sel").forEach(x => x.classList.remove("sel"));
+  if (!silent && location.hash.startsWith("#tracker/")) history.pushState(null, "", "#tracker");
+}
+async function openApp(id) {
+  const a = S.apps.find(x => x.id === id);
+  if (!a) { closeApp(true); history.replaceState(null, "", "#tracker"); return toast("Отклик не найден: возможно, строку переименовали", 4000); }
+  const first = APP_OPEN !== id;
+  APP_OPEN = id;
+  $$("#board .tc").forEach(x => x.classList.toggle("sel", x.dataset.id === id));
+  const d = drawer(), p = $(".dr-panel", d);
+  const scroll = first ? 0 : p.scrollTop;
+  d.hidden = false;
+  const cached = APP_DET.id === id ? APP_DET.det : null;
+  p.innerHTML = appPanel(a, cached);
+  bindAppPanel(a, p);
+  p.scrollTop = scroll;
+  if (first) $(".dr-x", p).focus({preventScroll: true});
+  if (!a.file || (cached && !first)) return;
+  let det;
+  try { det = await api("/api/item?file=" + encodeURIComponent(a.file)); } catch (e) { det = {error: e.message}; }
+  if (APP_OPEN !== id) return;
+  APP_DET = {id, det};
+  const box = $("#drVac", p);
+  if (box) box.innerHTML = vacBlock(a, det);
+}
+function appPanel(a, det) {
+  const g = grp(a), today = todayISO(), c = vcls(a.verdict);
+  const ev = [
+    a.letter_date && {i: "pen", t: "Письмо готово", d: a.letter_date},
+    g === "todo" && !a.letter_date && a.date && {i: "plus", t: "Добавлено в трекер", d: a.date},
+    isApplied(a) && a.date && {i: "send", t: "Отклик", d: a.date},
+    a.answer && {i: "msg", t: "Ответили", d: a.answer},
+    a.interview && {i: "clock", t: "Тестовое или интервью", x: a.interview},
+    /отказ/i.test(a.status || "") && {i: "x", t: "Отказ", d: a.answer || ""},
+    (g === "wait" || g === "remind") && a.remind && {i: "bell", t: a.remind <= today ? "Пора напомнить о себе" : "Напомнить о себе", d: a.remind, hot: a.remind <= today},
+  ].filter(Boolean);
+  const metas = [
+    a.kind === "заказ" && `<span class="vd acc">заказ</span>`,
+    grpVd(a),
+    a.source && `<span class="meta">${svg("globe")}${esc(srcLabel(a.source))}</span>`,
+    salary(a.salary) && `<span class="meta">${svg("wallet")}<b>${esc(short(a.salary, 50))}</b></span>`,
+    a.formats && a.formats !== "-" && `<span class="meta">${svg("brief")}${esc(short(a.formats, 50))}</span>`,
+  ].filter(Boolean).join("");
+  const url = safeUrl(a.url);
+  const letters = a.letters.length ? `<div class="dsec"><div class="sect-t">Письма</div><div class="letters-mini">${a.letters.map(l => `<a href="#letter/${encodeURIComponent(l)}">${svg("pen")}<span>${esc(l.split("/").pop())}</span><span>${esc(l.split("/")[1] || "")}</span></a>`).join("")}</div>${a.summary ? `<p class="why" style="margin-top:10px">${esc(a.summary)}</p>` : ""}</div>` : "";
+  const vac = a.file ? (det ? vacBlock(a, det) : `<div class="dsec"><p class="muted"><span class="spin"></span> Загружаем вакансию…</p></div>`)
+    : `<div class="dsec"><div class="sect-t">Вакансия</div><p class="muted">Этой вакансии нет в ленте: отклик добавлен вручную или из письма без ссылки на вакансию.${url ? " Текст можно посмотреть на сайте." : ""}</p></div>`;
+  return `<div class="dr-h"><div style="flex:1;min-width:0"><small class="co">${esc(a.company || "компания не указана")}</small><h2>${esc(a.title || "без названия")}</h2><div class="dr-meta">${metas}</div></div>
+     ${a.score != null ? ring(a.score, c, "", a.score_src) : ""}<button class="btn sm ghost dr-x" title="Закрыть (Esc)" aria-label="Закрыть">${svg("x")}</button></div>
+   <div class="dact"><select class="input" data-st style="height:34px" title="Статус в tracker.csv">${statusOpts(a)}</select>
+     ${a.letters.length ? `<a class="btn primary" href="#letter/${encodeURIComponent(a.letters[0])}">${svg("pen")}Письмо</a>` : ""}
+     ${a.file ? `<a class="btn" href="#feed/${encodeURIComponent(a.file)}">${svg("inbox")}В ленте</a>` : ""}
+     <span class="sp"></span>${url ? `<a class="btn ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${svg("ext")}Открыть на ${esc(srcOn(a.source))}</a>` : ""}</div>
+   <div class="dsec"><div class="sect-t">История</div>${ev.length ? `<ul class="tline">${ev.map(e => `<li class="${e.hot ? "hot" : ""}">${svg(e.i)}<span>${esc(e.t)}</span><b>${e.d ? dlong(e.d) : esc(e.x || "")}</b></li>`).join("")}</ul>` : `<p class="muted">Событий пока нет.</p>`}</div>
+   <div class="dsec"><div class="sect-t">Заметка</div><textarea class="note-in" id="drNote" placeholder="Рекрутер, куда отправили, что спросить, когда созвон">${esc(a.notes)}</textarea><div class="hint">${a.in_tracker ? "Сохраняется в tracker.csv, когда уходите из поля." : "Строка в tracker.csv появится после смены статуса или заметки."}</div></div>
+   ${letters}<div id="drVac">${vac}</div>`;
+}
+function vacBlock(a, d) {
+  if (!d || d.error) return `<div class="dsec"><p class="muted">Не удалось загрузить вакансию${d && d.error ? ": " + esc(d.error) : ""}</p></div>`;
+  const pros = d.pros || [], risks = d.risks || [];
+  const reqs = d.requirements && d.requirements.length ? `<div class="dsec"><div class="sect-t">Требования и ваше резюме</div><div class="reqs">${d.requirements.map(reqRow).join("")}</div></div>` : "";
+  const pr = pros.length || risks.length ? `<div class="dsec pr"><div><div class="sect-t">Плюсы</div><ul>${pros.map(x => `<li>${esc(x)}</li>`).join("") || `<li class="muted">не названы</li>`}</ul></div><div class="risk"><div class="sect-t">Риски</div><ul>${risks.map(x => `<li>${esc(x)}</li>`).join("") || `<li class="muted">не названы</li>`}</ul></div></div>` : "";
+  return `${rubricBlock(d.rubric, a.score)}<div class="dsec"><div class="sect-t">Почему ${a.score != null ? fmt(a.score) : "без балла"}</div><p class="why">${esc(d.why || "Оценки пока нет.")}</p></div>${reqs}${pr}
+    <div class="dsec"><details class="fold"><summary><span class="sect-t">Полный текст вакансии</span></summary><pre class="vtext">${esc(d.text)}</pre></details></div>`;
+}
+function bindAppPanel(a, p) {
+  $(".dr-x", p).onclick = () => closeApp();
+  $("[data-st]", p).onchange = e => setApp(a, {status: e.target.value});
+  const n = $("#drNote", p);
+  n.onchange = () => setApp(a, {notes: n.value});
 }
 
 /* ================= НАСТРОЙКИ ================= */
@@ -1457,6 +1560,7 @@ function bindStatic() {
     if (b) { e.preventDefault(); toast(await copyText(b.dataset.copy) ? "Скопировано" : "Не удалось скопировать"); }
   });
   document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && APP_OPEN && !["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) { closeApp(); return; }
     if ((e.metaKey || e.ctrlKey) && e.key === "s" && S.screen === "letter") { e.preventDefault(); saveLetter(); return; }
     const tag = e.target.tagName;
     if (["INPUT", "SELECT", "TEXTAREA"].includes(tag) || e.target.isContentEditable) {
