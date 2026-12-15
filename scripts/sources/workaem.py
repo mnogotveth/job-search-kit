@@ -10,7 +10,7 @@ import re
 import time
 import urllib.parse
 
-from common import PAUSE, get, ld_blocks, to_text
+from common import PAUSE, get, http_url, ld_blocks, to_text
 
 BASE = "https://www.workaem.com"
 TITLE_PATTERNS = ["python", "django", "fastapi", "backend", "back-end", "бэкенд", "бекенд", "питон"]
@@ -78,8 +78,10 @@ def fetch_workaem(cfg, log):
             for block in ld_blocks(page):
                 if block.get("@type") == "ItemList":
                     for el in block.get("itemListElement", []):
-                        link = el.get("url", "")
-                        links[link.rsplit("-", 1)[-1]] = link
+                        # адрес из ld+json чужой страницы: только http(s)
+                        link = http_url(el.get("url"))
+                        if link:
+                            links[link.rsplit("-", 1)[-1]] = link
             jobs, total = rsc_jobs(page)
             for job in jobs:
                 sid = short_id(job.get("id", ""))

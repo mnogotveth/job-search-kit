@@ -15,7 +15,7 @@ import json
 import re
 import time
 
-from common import PAUSE, get, ld_blocks, to_text
+from common import PAUSE, get, http_url, ld_blocks, to_text
 
 ID_RE = re.compile(r"-([0-9a-f]{8})$")
 
@@ -42,6 +42,7 @@ def fetch_jobtoo(cfg, log):
             r"<loc>([^<]+)</loc>\s*<lastmod>([^<]+)</lastmod>", xml
         ):
             total += 1
+            url = http_url(url)
             m = ID_RE.search(url)
             slug = url.rsplit("/", 1)[-1]
             if not m or lastmod[:10] < since or not slug_rx.search(slug):
@@ -72,7 +73,8 @@ def fetch_jobtoo(cfg, log):
             if block.get("@type") != "ItemList":
                 continue
             for el in block.get("itemListElement", []):
-                url, name = el.get("url", ""), html.unescape(el.get("name", ""))
+                # адрес из ld+json чужой страницы: только http(s)
+                url, name = http_url(el.get("url")), html.unescape(el.get("name", ""))
                 m = ID_RE.search(url)
                 if not m or not page_rx.search(name):
                     continue

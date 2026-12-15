@@ -1,9 +1,26 @@
 [
  {
   "file": "inbox/2026-12-14/hh-501001.md",
-  "score": 8.6,
-  "verdict": "откликаться",
-  "why": "Почти полное совпадение: Django, DRF, PostgreSQL и Celery, как в «Пример Логистика». Тот же домен доставки, офис в вашем городе. Kubernetes только плюсом.",
+  "rubric": "v1",
+  "axes": {
+   "skills": 10,
+   "level": 10,
+   "format": 10,
+   "salary": 8,
+   "domain": 10
+  },
+  "axes_why": {
+   "skills": "Все обязательные есть в резюме: Django, DRF, PostgreSQL, Celery, Redis, Docker, pytest. Из «плюсом» не закрыт только Kubernetes",
+   "level": "Ждут от 2 лет, у вас около 3",
+   "format": "Гибрид в Казани, 2 дня в офисе",
+   "salary": "Желаемые 230 000 ₽ внутри вилки 220-280 тысяч",
+   "domain": "Доставка: домен из плюсов, и такой опыт есть в «Пример Логистика»"
+  },
+  "caps": [],
+  "cap_reason": "",
+  "confidence": "высокая",
+  "why": "Тот же стек и домен доставки, что в «Пример Логистика»; два дня в офисе обязательны; до 10 не хватает вилки целиком выше 230 000 ₽.",
+  "to_ten": "нижняя граница вилки от 230 000 ₽",
   "match": [
    "Python",
    "Django",
@@ -29,41 +46,89 @@
   "requirements": [
    {
     "text": "Python от 2 лет",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "около 3 лет"
    },
    {
     "text": "Django, DRF, PostgreSQL",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "Пример Логистика"
    },
    {
     "text": "Redis, Celery",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "кэш и фоновые задачи"
    },
    {
     "text": "Docker на уровне compose",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "навыки"
    },
    {
     "text": "Тесты на pytest",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "покрытие с 30% до 75%"
    },
    {
+    "text": "Карты и геоданные",
+    "kind": "nice",
+    "ok": true,
+    "partial": false,
+    "note": "интеграции с картами в сервисе доставки"
+   },
+   {
     "text": "Kubernetes",
+    "kind": "nice",
     "ok": false,
-    "note": "нет в резюме · плюс, не обязательно"
+    "partial": false,
+    "note": "нет в резюме"
    }
-  ]
+  ],
+  "score": 9,
+  "verdict": "откликаться",
+  "base": 9.8,
+  "cap": 10,
+  "cap_by": "skills",
+  "weights": {
+   "skills": 40,
+   "level": 20,
+   "format": 20,
+   "salary": 10,
+   "domain": 10
+  }
  },
  {
   "file": "inbox/2026-12-14/habr-1000777.md",
-  "score": 8.1,
-  "verdict": "откликаться",
-  "why": "FastAPI, PostgreSQL и Redis есть в резюме, e-commerce в доменах-плюсах. Полная удалёнка. Kafka только плюсом.",
+  "rubric": "v1",
+  "axes": {
+   "skills": 8,
+   "level": 10,
+   "format": 10,
+   "salary": 10,
+   "domain": 8
+  },
+  "axes_why": {
+   "skills": "FastAPI, PostgreSQL, Redis и pytest есть. Из «плюсом» не закрыты два: опыт в e-commerce и Kafka",
+   "level": "Middle, стаж не ограничен",
+   "format": "Полная удалёнка по России",
+   "salary": "Вилка от 250 000 ₽, это выше желаемых 230 000 ₽",
+   "domain": "E-commerce в доменах-плюсах, но прямого опыта в нём нет"
+  },
+  "caps": [],
+  "cap_reason": "",
+  "confidence": "высокая",
+  "why": "FastAPI, PostgreSQL и Redis есть в резюме, полная удалёнка; нет Kafka и опыта в e-commerce; до 10 не хватает этих двух пунктов.",
+  "to_ten": "Kafka и e-commerce не нужны или есть в резюме",
   "match": [
    "Python",
    "FastAPI",
@@ -86,36 +151,82 @@
   "requirements": [
    {
     "text": "Python 3.10+, FastAPI или Django",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "оба есть"
    },
    {
     "text": "PostgreSQL, планы запросов",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "ускорила отчёт с 40 до 4 секунд"
    },
    {
     "text": "Redis",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "кэш в Redis"
    },
    {
     "text": "pytest",
+    "kind": "must",
     "ok": true,
-    "note": "навыки"
+    "partial": false,
+    "note": "покрытие с 30% до 75%"
+   },
+   {
+    "text": "Опыт в e-commerce",
+    "kind": "nice",
+    "ok": false,
+    "partial": false,
+    "note": "нет в резюме"
    },
    {
     "text": "Kafka",
+    "kind": "nice",
     "ok": false,
-    "note": "нет в резюме · плюс"
+    "partial": false,
+    "note": "нет в резюме"
    }
-  ]
+  ],
+  "score": 9,
+  "verdict": "откликаться",
+  "base": 9.0,
+  "cap": 10,
+  "cap_by": "skills",
+  "weights": {
+   "skills": 40,
+   "level": 20,
+   "format": 20,
+   "salary": 10,
+   "domain": 10
+  }
  },
  {
   "file": "inbox/2026-12-14/getmatch-40123.md",
-  "score": 7.4,
-  "verdict": "откликаться",
-  "why": "Стек совпадает: FastAPI и PostgreSQL. Платежей и Kafka в резюме нет, это стоит честно сказать в письме. Удалёнка, хорошая вилка.",
+  "rubric": "v1",
+  "axes": {
+   "skills": 6,
+   "level": 10,
+   "format": 10,
+   "salary": 10,
+   "domain": 6
+  },
+  "axes_why": {
+   "skills": "FastAPI и PostgreSQL совпадают. Не закрыты два обязательных второго плана: Kafka или RabbitMQ (рядом есть Celery и Redis) и CI/CD",
+   "level": "Python от 3 лет, у вас около 3",
+   "format": "Удалёнка по России",
+   "salary": "Нижняя граница 230 000 ₽ равна желаемой",
+   "domain": "Платежи: обычный домен, опыта в нём нет, но специфика посильная"
+  },
+  "caps": [],
+  "cap_reason": "",
+  "confidence": "высокая",
+  "why": "FastAPI и PostgreSQL как в резюме, хорошая вилка; Kafka и CI/CD в резюме нет; до 10 не хватает брокера и CI/CD.",
+  "to_ten": "Kafka или RabbitMQ и CI/CD в резюме, или они не обязательны",
   "match": [
    "Python",
    "FastAPI",
@@ -138,36 +249,75 @@
   "requirements": [
    {
     "text": "Python от 3 лет",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "около 3 лет"
    },
    {
     "text": "FastAPI или Django",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "оба есть"
    },
    {
     "text": "PostgreSQL: индексы, транзакции",
+    "kind": "must",
     "ok": true,
+    "partial": false,
     "note": "индексы для отчёта"
    },
    {
     "text": "Kafka или RabbitMQ",
+    "kind": "must",
     "ok": false,
-    "note": "нет в резюме"
+    "partial": true,
+    "note": "нет, рядом Celery и Redis"
    },
    {
     "text": "Docker, CI/CD",
+    "kind": "must",
     "ok": false,
+    "partial": true,
     "note": "Docker есть, CI/CD нет в резюме"
    }
-  ]
+  ],
+  "score": 8,
+  "verdict": "откликаться",
+  "base": 8.0,
+  "cap": 8,
+  "cap_by": "skills",
+  "weights": {
+   "skills": 40,
+   "level": 20,
+   "format": 20,
+   "salary": 10,
+   "domain": 10
+  }
  },
  {
   "file": "inbox/2026-12-14/geekjob-6c00aa00bb00cc00dd00ee01.md",
-  "score": 6.2,
-  "verdict": "можно",
-  "why": "Стек подходит, логистика в доменах-плюсах. Минус: офис в Москве 5 дней в неделю, балл снижен за город.",
+  "rubric": "v1",
+  "axes": {
+   "skills": 10,
+   "level": 10,
+   "format": 4,
+   "salary": 8,
+   "domain": 10
+  },
+  "axes_why": {
+   "skills": "Python, Django, PostgreSQL, Celery и Docker есть в резюме",
+   "level": "От 2 лет, у вас около 3",
+   "format": "Офис в Москве 5 дней, вы готовы к переезду",
+   "salary": "Желаемые 230 000 ₽ внутри вилки 200-240 тысяч",
+   "domain": "Складская логистика: домен из плюсов, опыт есть"
+  },
+  "caps": [],
+  "cap_reason": "",
+  "confidence": "высокая",
+  "why": "Стек и логистика совпадают; офис в Москве 5 дней в неделю; до 10 не хватает удалёнки или офиса в Казани.",
+  "to_ten": "удалёнка или офис в Казани",
   "match": [
    "Python",
    "Django",
@@ -183,13 +333,72 @@
   ],
   "risks": [
    "Переезд в Москву"
-  ]
+  ],
+  "requirements": [
+   {
+    "text": "Python, Django",
+    "kind": "must",
+    "ok": true,
+    "partial": false,
+    "note": "Пример Логистика"
+   },
+   {
+    "text": "PostgreSQL",
+    "kind": "must",
+    "ok": true,
+    "partial": false,
+    "note": "отчёты и индексы"
+   },
+   {
+    "text": "Celery",
+    "kind": "must",
+    "ok": true,
+    "partial": false,
+    "note": "рассылки, пересчёт тарифов"
+   },
+   {
+    "text": "Docker",
+    "kind": "must",
+    "ok": true,
+    "partial": false,
+    "note": "навыки"
+   }
+  ],
+  "score": 8,
+  "verdict": "откликаться",
+  "base": 8.6,
+  "cap": 10,
+  "cap_by": "skills",
+  "weights": {
+   "skills": 40,
+   "level": 20,
+   "format": 20,
+   "salary": 10,
+   "domain": 10
+  }
  },
  {
   "file": "inbox/2026-12-14/tg-job_python-9001.md",
-  "score": 5.5,
-  "verdict": "можно",
-  "why": "Celery, Redis и PostgreSQL совпадают. Зарплата не указана, про компанию почти ничего.",
+  "rubric": "v1",
+  "axes": {
+   "skills": 6,
+   "level": 8,
+   "format": 8,
+   "salary": null,
+   "domain": 6
+  },
+  "axes_why": {
+   "skills": "Celery, Redis и PostgreSQL есть. Основной фреймворк aiohttp, в резюме рядом только FastAPI",
+   "level": "Грейд и стаж не указаны",
+   "format": "Удалёнка, страна и занятость не указаны",
+   "salary": "Не указана, «обсуждается на собеседовании»",
+   "domain": "Сервис рассылок: обычный домен"
+  },
+  "caps": [],
+  "cap_reason": "",
+  "confidence": "низкая",
+  "why": "Celery, Redis и PostgreSQL совпадают; основной фреймворк aiohttp, а про компанию и условия почти ничего; до 10 не хватает опыта с aiohttp и ясных условий.",
+  "to_ten": "aiohttp в резюме, указаны грейд, стаж и формат работы",
   "match": [
    "Python",
    "Celery",
@@ -205,13 +414,74 @@
   "risks": [
    "Нет зарплаты",
    "Мало данных о компании"
-  ]
+  ],
+  "requirements": [
+   {
+    "text": "Python",
+    "kind": "must",
+    "ok": true,
+    "partial": false,
+    "note": "основной язык"
+   },
+   {
+    "text": "Celery, Redis",
+    "kind": "must",
+    "ok": true,
+    "partial": false,
+    "note": "фоновые задачи и кэш"
+   },
+   {
+    "text": "PostgreSQL",
+    "kind": "must",
+    "ok": true,
+    "partial": false,
+    "note": "Пример Логистика"
+   },
+   {
+    "text": "aiohttp",
+    "kind": "must",
+    "ok": false,
+    "partial": true,
+    "note": "нет, рядом FastAPI"
+   }
+  ],
+  "score": 6,
+  "verdict": "можно",
+  "base": 6.89,
+  "cap": 8,
+  "cap_by": "skills",
+  "weights": {
+   "skills": 40,
+   "level": 20,
+   "format": 20,
+   "salary": 10,
+   "domain": 10
+  }
  },
  {
   "file": "inbox/2026-12-14/hirehi-60001.md",
-  "score": 4.2,
-  "verdict": "мимо",
-  "why": "Ищут senior с 6+ годами и опытом руководства. Kubernetes, Kafka, Go и ClickHouse в пробелах. Пока рано.",
+  "rubric": "v1",
+  "axes": {
+   "skills": 4,
+   "level": 0,
+   "format": 10,
+   "salary": 10,
+   "domain": 6
+  },
+  "axes_why": {
+   "skills": "Главные инструменты роли Kubernetes, Kafka, Go и ClickHouse, все из пробелов",
+   "level": "6+ лет обязательно, это вдвое больше вашего стажа, плюс руководство командой",
+   "format": "Полная удалёнка",
+   "salary": "Вилка 400-480 тысяч выше желаемой",
+   "domain": "Платформа событий: обычный домен"
+  },
+  "caps": [
+   "hard_requirement"
+  ],
+  "cap_reason": "Обязательны 6+ лет и руководство командой, этого нет в резюме",
+  "confidence": "высокая",
+  "why": "Требования исключают: 6+ лет и руководство командой обязательны; удалёнка и вилка подходят, но Kubernetes, Kafka и Go в пробелах; до 10 не хватает стажа и этого стека.",
+  "to_ten": "middle без руководства, стек Django или FastAPI",
   "match": [
    "Python"
   ],
@@ -221,13 +491,79 @@
    "Go",
    "ClickHouse",
    "6+ лет"
-  ]
+  ],
+  "requirements": [
+   {
+    "text": "6+ лет коммерческой разработки",
+    "kind": "must",
+    "ok": false,
+    "partial": false,
+    "note": "около 3 лет"
+   },
+   {
+    "text": "Руководство командой от 3 человек",
+    "kind": "must",
+    "ok": false,
+    "partial": false,
+    "note": "нет в резюме"
+   },
+   {
+    "text": "Kubernetes, Helm, Kafka",
+    "kind": "must",
+    "ok": false,
+    "partial": false,
+    "note": "нет в резюме"
+   },
+   {
+    "text": "Go как второй язык",
+    "kind": "must",
+    "ok": false,
+    "partial": false,
+    "note": "нет в резюме"
+   },
+   {
+    "text": "ClickHouse",
+    "kind": "must",
+    "ok": false,
+    "partial": false,
+    "note": "нет в резюме"
+   }
+  ],
+  "score": 4,
+  "verdict": "мимо",
+  "base": 5.2,
+  "cap": 4,
+  "cap_by": "hard_requirement",
+  "weights": {
+   "skills": 40,
+   "level": 20,
+   "format": 20,
+   "salary": 10,
+   "domain": 10
+  }
  },
  {
   "file": "inbox/2026-12-14/hh-501002.md",
-  "score": 3.0,
-  "verdict": "мимо",
-  "why": "Другой язык: нужен Go от 3 лет.",
+  "rubric": "v1",
+  "axes": {
+   "skills": 0,
+   "level": 10,
+   "format": 10,
+   "salary": 10,
+   "domain": 6
+  },
+  "axes_why": {
+   "skills": "Основной язык Go, в резюме его нет. Из стека совпадает только PostgreSQL",
+   "level": "Go от 3 лет: по стажу подходит, но язык другой",
+   "format": "Гибрид в Казани",
+   "salary": "От 260 000 ₽, выше желаемой",
+   "domain": "Биллинг: обычный домен"
+  },
+  "caps": [],
+  "cap_reason": "",
+  "confidence": "высокая",
+  "why": "Гибрид в Казани и вилка подходят; основной язык Go, его нет в резюме; до 10 не хватает Python в роли.",
+  "to_ten": "роль на Python",
   "match": [
    "PostgreSQL"
   ],
@@ -235,19 +571,93 @@
    "Go",
    "gRPC",
    "Kubernetes"
-  ]
+  ],
+  "requirements": [
+   {
+    "text": "Go от 3 лет",
+    "kind": "must",
+    "ok": false,
+    "partial": false,
+    "note": "нет в резюме"
+   },
+   {
+    "text": "gRPC",
+    "kind": "must",
+    "ok": false,
+    "partial": false,
+    "note": "нет в резюме"
+   },
+   {
+    "text": "PostgreSQL",
+    "kind": "must",
+    "ok": true,
+    "partial": false,
+    "note": "Пример Логистика"
+   },
+   {
+    "text": "Kubernetes",
+    "kind": "must",
+    "ok": false,
+    "partial": false,
+    "note": "нет в резюме"
+   }
+  ],
+  "score": 2,
+  "verdict": "мимо",
+  "base": 5.6,
+  "cap": 2,
+  "cap_by": "skills",
+  "weights": {
+   "skills": 40,
+   "level": 20,
+   "format": 20,
+   "salary": 10,
+   "domain": 10
+  }
  },
  {
   "file": "inbox/2026-12-14/tg-job_python-9002.md",
-  "score": 1.5,
-  "verdict": "подозрительно",
-  "why": "Нет компании, обещают большой доход без опыта и просят оплатить обучение через бота.",
+  "rubric": "v1",
+  "axes": {
+   "skills": 4,
+   "level": 8,
+   "format": 8,
+   "salary": 10,
+   "domain": 6
+  },
+  "axes_why": {
+   "skills": "Кроме слова Python, требований и задач нет",
+   "level": "Опыт «не нужен», грейд не указан",
+   "format": "Удалёнка, больше ничего",
+   "salary": "Обещают от 300 000 ₽ без опыта",
+   "domain": "Неясен"
+  },
+  "caps": [
+   "suspicious"
+  ],
+  "cap_reason": "Нет компании и задач, просят оплатить доступ к обучению через бота.",
+  "confidence": "низкая",
+  "why": "Нет компании и задач, просят оплатить обучение через бота; совпадает только слово Python; до 10 не хватает настоящей компании и задач.",
+  "to_ten": "компания, задачи и требования, без оплаты за старт",
   "match": [],
   "gaps": [],
   "risks": [
    "Просят деньги",
    "Нет компании"
-  ]
+  ],
+  "requirements": [],
+  "score": 2,
+  "verdict": "подозрительно",
+  "base": 6.4,
+  "cap": 2,
+  "cap_by": "suspicious",
+  "weights": {
+   "skills": 40,
+   "level": 20,
+   "format": 20,
+   "salary": 10,
+   "domain": 10
+  }
  },
  {
   "file": "inbox/2026-12-14/kwork-777001.md",

@@ -9,13 +9,18 @@
 
 Читает inbox/, digest/, letters/, tracker.csv, profile/, config.json.
 Пишет только: tracker.csv (статусы, заметки), state/ui.json (просмотрено/скрыто/избранное),
-state/settings.json (режим ИИ), state/jobs/ (логи запусков Claude Code), letters/<дата>/*.txt
+state/settings.json (режим ИИ), state/ai.json и state/secrets.json (своя нейросеть),
+state/jobs/ (логи задач ИИ), digest/<дата>-scores.* (оценка), letters/<дата>/*.txt
 и *.facts.json (по кнопкам «Сохранить», «Это правда»), а в онбординге и настройках
 profile/ и config.json (старый файл перед перезаписью сохраняется как <имя>.bak-<время>).
 Никуда не откликается и ничего не отправляет.
 
-Письма и оценку по кнопке делает Claude Code (`claude -p`) в корне репозитория,
-по правилам агентов из .claude/agents/. Если claude не найден, кнопки дают подсказку.
+Письма и оценку по кнопке делает выбранный ИИ-помощник (state/settings.json, ai_mode):
+- claude: Claude Code (`claude -p`) в корне репозитория по правилам агентов из .claude/agents/;
+- local / api: своя нейросеть через scripts/llm.py (Ollama, LM Studio, OpenAI-совместимый API,
+  Anthropic). Запрос собирает и ответ записывает scripts/aitasks.py, у модели нет инструментов.
+  Настройки в state/ai.json, ключи в state/secrets.json (права 600), во фронт ключ не отдаётся;
+- none: без ИИ, балл по словам.
 """
 import argparse
 import atexit
@@ -41,6 +46,11 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CODE_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(CODE_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(CODE_ROOT / "scripts"))
+import rubric  # noqa: E402  рубрика баллов v1: итог по осям считает код
+import llm  # noqa: E402  своя нейросеть: OpenAI-совместимый API и Anthropic
+import aitasks  # noqa: E402  задачи ИИ без инструментов: оценка, письмо, проверка фактов
 UI_DIR = CODE_ROOT / "scripts" / "ui"
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -62,19 +72,36 @@ HEADER = "дата,компания,роль,источник,ссылка,ве�
 NOT_APPLIED = {"", "к отклику", "письмо готово", "не интересно"}
 JOB_TIMEOUT = 15 * 60
 MAX_JOBS = 2  # одновременно идущих задач Claude Code
-EDITABLE_RE = re.compile(r"letters/\d{4}-\d{2}-\d{2}/[^/\\]+\.txt")
+MAX_BUDGET_USD = "1"  # потолок расходов одной задачи claude -p (--max-budget-usd)
+# потолок ходов агента (--max-turns): письмо с проверкой длиннее, оценка одной вакансии короче
+MAX_TURNS = {"letter": 60, "factcheck": 40, "score_file": 30, "score_date": 150}
+MAX_JSON_BODY = 1024 * 1024  # тело обычного JSON-запроса
+MAX_RESUME_BYTES = 10 * 1024 * 1024  # файл резюме при загрузке
+# резюме приходит в JSON как base64: это на треть больше самого файла, плюс имя и запас
+MAX_UPLOAD_BODY = (MAX_RESUME_BYTES + 2) // 3 * 4 + 64 * 1024
+MAX_RESUME_TEXT = 200 * 1024  # сколько текста берём из pdftotext/textutil
+RESUME_EXT = ("txt", "md", "docx", "pdf")
+# имя письма: буквы, цифры, _ . - (без пробелов, запятых, скобок, звёздочек и переводов строки).
+# Имя попадает в маску Edit(...) у claude -p: лишний символ там расширил бы права агента
+LETTER_NAME = r"[\w.-]{1,120}\.txt"
+EDITABLE_RE = re.compile(r"letters/\d{4}-\d{2}-\d{2}/" + LETTER_NAME)
+# маска для --allowedTools: путь из безопасных символов, в конце можно /**
+SAFE_GLOB_RE = re.compile(r"[\w.-]+(?:/[\w.-]+)*(?:/\*\*)?")
 DEMO = {"on": False, "src": None}  # --demo работает с временной копией examples/demo
 
 # пути к данным: по умолчанию корень репозитория, --root/--demo меняют
 ROOT = INBOX = DIGEST = LETTERS = PROFILE = TRACKER = UI_STATE = SETTINGS = JOBS_DIR = CONFIG = None
+AI_FILE = SECRETS_FILE = None
 
 
 def set_root(root):
-    global ROOT, INBOX, DIGEST, LETTERS, PROFILE, TRACKER, UI_STATE, SETTINGS, JOBS_DIR, CONFIG
+    global ROOT, INBOX, DIGEST, LETTERS, PROFILE, TRACKER, UI_STATE, SETTINGS, JOBS_DIR, CONFIG, AI_FILE, SECRETS_FILE
     ROOT = pathlib.Path(root).expanduser().resolve()
     INBOX, DIGEST, LETTERS, PROFILE = ROOT / "inbox", ROOT / "digest", ROOT / "letters", ROOT / "profile"
     TRACKER, CONFIG = ROOT / "tracker.csv", ROOT / "config.json"
     UI_STATE, SETTINGS, JOBS_DIR = ROOT / "state" / "ui.json", ROOT / "state" / "settings.json", ROOT / "state" / "jobs"
+    # настройки своей нейросети и ключи: state/ в .gitignore, ключи с правами 600
+    AI_FILE, SECRETS_FILE = ROOT / "state" / "ai.json", ROOT / "state" / "secrets.json"
 
 
 set_root(CODE_ROOT)
@@ -131,7 +158,8 @@ def write_json(path, data, indent=1):
 
 def is_editable(path_rel):
     """Править можно только письма в letters/<ГГГГ-ММ-ДД>/, образцы вроде letters/examples только читаем"""
-    return bool(EDITABLE_RE.fullmatch(path_rel or ""))
+    path_rel = path_rel or ""
+    return bool(EDITABLE_RE.fullmatch(path_rel)) and ".." not in path_rel and not path_rel.rsplit("/", 1)[-1].startswith(".")
 
 
 def as_score(value):
@@ -292,14 +320,14 @@ def word_match(path, skills):
 
 
 def word_score(match, gaps, kind):
-    """Балл «без ИИ»: доля совпавших технологий с поправкой на малое число совпадений"""
+    """Балл «без ИИ»: доля совпавших технологий с поправкой на малое число совпадений.
+    Он грубый и обычно завышен, поэтому вердикта «откликаться» или «брать» не даёт:
+    в ленте такие вакансии идут отдельной группой «Без оценки ИИ»"""
     m, g = len(match), len(gaps)
     if m + g == 0:
         return None, ""
     score = round(10 * m / (m + g + 1), 1)
-    good = "брать" if kind == "заказ" else "откликаться"
-    verdict = good if score >= 7 else "можно" if score >= 5 else "мимо"
-    return score, verdict
+    return score, "можно" if score >= 5 else "мимо"
 
 
 # ---------- оценки ----------
@@ -350,6 +378,43 @@ def day_scores(date):
     return cached("scores:" + date, files, calc)
 
 
+def day_top(rows, md_top):
+    """Файлы с пометкой «топ»: у записей с осями по текущим весам (как rubric.top_lists),
+    у старых записей и заказов из строк TOP в scores.md"""
+    live = []
+    for file, row in rows.items():
+        res = rubric_result(row)
+        if res:
+            live.append({"file": file, "axes": row["axes"], "score": res["score"], "verdict": res["verdict"],
+                         "base": res["base"], "flags": row.get("flags")})
+    top = {f for f in md_top if not rubric.has_axes(rows.get(f))}
+    return top | set(rubric.top_lists(live)[0])
+
+
+def rules_weights():
+    """Веса осей и пороги вердикта из «## Веса оценки» в profile/rules.md (кэш по времени изменения)"""
+    return rules_weights_full()[:2]
+
+
+def rules_weights_full():
+    """(weights, thresholds, warnings): warnings это строки раздела, которые не удалось прочитать"""
+    path = PROFILE / "rules.md"
+
+    def calc():
+        warnings = []
+        weights, thresholds = rubric.parse_weights(read_text(path), warnings)
+        return weights, thresholds, warnings
+    return cached("weights", [path], calc)
+
+
+def rubric_result(row):
+    """Итог записи с осями (рубрика v1) по текущим весам; для старых записей None"""
+    if not rubric.has_axes(row):
+        return None
+    weights, thresholds = rules_weights()
+    return rubric.compute(row, weights, thresholds)
+
+
 def as_list(value):
     if isinstance(value, list):
         return [str(x) for x in value if str(x).strip()]
@@ -368,9 +433,13 @@ def score_info(file, kind, skills=None):
     words_match, words_gaps = word_match(ROOT / file, skills)
     if not row.get("match") and not row.get("gaps"):
         match, gaps = words_match, words_gaps
-    ai_score = as_score(row.get("score"))
-    info = {"score": ai_score, "verdict": str(row.get("verdict") or ""), "why": str(row.get("why") or ""),
-            "match": match, "gaps": gaps, "score_src": "ai" if ai_score is not None else ""}
+    res = rubric_result(row)
+    ai_score = res["score"] if res else as_score(row.get("score"))
+    verdict = res["verdict"] if res else str(row.get("verdict") or "")
+    info = {"score": ai_score, "verdict": verdict, "why": str(row.get("why") or ""),
+            "match": match, "gaps": gaps, "score_src": "ai" if ai_score is not None else "",
+            "rubric": bool(res), "confidence": res["confidence"] if res else "",
+            "capped": bool(res and res["capped"])}
     if info["score"] is None:
         score, verdict = word_score(words_match, words_gaps, kind)
         if score is not None:
@@ -413,6 +482,8 @@ def order_letters(paths):
 
 def letter_info(path_rel):
     """Что за отклик, по первым строкам письма: описание, название, ссылка, источник"""
+    if not safe_letter_rel(path_rel):
+        return {}
     text = read_text(ROOT / path_rel, None)
     if text is None:
         return {}
@@ -522,8 +593,19 @@ def cell(row, col, name):
     return row[i].strip() if i is not None and i < len(row) else ""
 
 
+def safe_letter_rel(path_rel):
+    """Путь к письму из трекера или запроса: только внутри letters/, без «..»"""
+    if not isinstance(path_rel, str) or not PATH_RE.fullmatch(path_rel) or ".." in path_rel.split("/"):
+        return False
+    try:
+        letter_path(path_rel, must_exist=False)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 def row_letters(row, col):
-    return set(PATH_RE.findall(cell(row, col, "письмо") + " " + cell(row, col, "заметки")))
+    return {p for p in PATH_RE.findall(cell(row, col, "письмо") + " " + cell(row, col, "заметки")) if safe_letter_rel(p)}
 
 
 def row_key(row, col):
@@ -555,7 +637,7 @@ def update_app(payload):
     if status is not None and status not in STATUSES + [""]:
         raise ValueError("статус не из списка")
     url = (payload.get("url") or "").strip()
-    letters = [p for p in payload.get("letters") or [] if isinstance(p, str) and PATH_RE.fullmatch(p)]
+    letters = [p for p in payload.get("letters") or [] if safe_letter_rel(p)]
     if not url and not letters and not payload.get("rowkey"):
         raise ValueError("нужна ссылка, письмо или строка трекера")
     with LOCK:
@@ -630,8 +712,17 @@ def kind_of(item):
     return m.group(1).strip() if m else "вакансия"
 
 
+def is_inbox_day(path):
+    """Папка дня внутри inbox/, не символьная ссылка наружу"""
+    try:
+        return (path.is_dir() and not path.is_symlink() and DAY_RE.fullmatch(path.name) is not None
+                and path.resolve().parent == INBOX.resolve())
+    except OSError:
+        return False
+
+
 def inbox_days():
-    return sorted((p for p in INBOX.glob("*") if p.is_dir() and DAY_RE.fullmatch(p.name)), reverse=True) if INBOX.exists() else []
+    return sorted((p for p in INBOX.glob("*") if is_inbox_day(p)), reverse=True) if INBOX.exists() else []
 
 
 def inbox_map():
@@ -717,7 +808,7 @@ def applications():
         for path_rel in row_letters(row, col):
             if path_rel in path_base:
                 bases.add(path_base[path_rel])
-            elif (ROOT / path_rel).exists():
+            elif safe_letter_rel(path_rel) and letter_path(path_rel, must_exist=False).is_file():
                 extra.append(path_rel)
         used |= bases
         inbox_base = by_url.get(url) or next((b[6:] for b in bases if b.startswith("inbox:")), "")
@@ -764,7 +855,8 @@ def all_items():
     items = []
     for day_dir in inbox_days():
         index = read_json(day_dir / "index.json", [])
-        _, analysis, top = day_scores(day_dir.name)
+        day_rows, analysis, md_top = day_scores(day_dir.name)
+        top = day_top(day_rows, md_top)
         for item in index:
             if not isinstance(item, dict):
                 continue
@@ -809,9 +901,12 @@ def item_detail(file):
     reqs = []
     for req in row.get("requirements") or []:
         if isinstance(req, dict) and req.get("text"):
-            reqs.append({"text": str(req["text"]), "ok": bool(req.get("ok")), "note": str(req.get("note") or "")})
+            kind = str(req.get("kind") or "").strip().lower()
+            reqs.append({"text": str(req["text"]), "ok": bool(req.get("ok")), "note": str(req.get("note") or ""),
+                         "partial": bool(req.get("partial")) and not req.get("ok"),
+                         "kind": kind if kind in ("must", "nice") else ""})
         elif isinstance(req, str) and req.strip():
-            reqs.append({"text": req, "ok": None, "note": ""})
+            reqs.append({"text": req, "ok": None, "note": "", "partial": False, "kind": ""})
     return {
         "text": read_text(path),
         "analysis": analysis.get(file, ""),
@@ -821,9 +916,52 @@ def item_detail(file):
         "pros": as_list(row.get("pros")),
         "risks": as_list(row.get("risks")),
         "requirements": reqs,
+        "rubric": rubric_detail(row),
+        # кто оценил: «Ollama · qwen2.5:7b» у оценок своей нейросетью, у Claude Code поля нет
+        "by": str(row.get("by") or "")[:80] if sc["score_src"] == "ai" else "",
         "scores_file": f"digest/{date}-scores.json" if (DIGEST / f"{date}-scores.json").exists()
         else (f"digest/{date}-scores.md" if (DIGEST / f"{date}-scores.md").exists() else ""),
         "skills": profile_skills(),
+    }
+
+
+def rubric_detail(row):
+    """Разбор балла по рубрике для карточки: оси с весами и пояснениями, потолок, уверенность"""
+    res = rubric_result(row)
+    if not res:
+        return None
+    weights, thresholds, warnings = rules_weights_full()
+    why = row.get("axes_why") if isinstance(row.get("axes_why"), dict) else {}
+    raw = row.get("axes") or {}
+    axes = []
+    for key in rubric.AXES:
+        value, weight = res["axes"][key], weights.get(key, 0)
+        text = str(why.get(key) or "").strip()[:300]
+        if value is None:
+            note = "не указана, в балл не входит" if key == "salary" else "нет оценки, в балл не входит"
+        elif not weight:
+            note = "вес 0, в балл не входит"
+        else:
+            note = ""
+        axes.append({"key": key, "label": rubric.AXIS_LABELS[key], "value": value, "weight": weight,
+                     "why": text, "note": note, "raw": raw.get(key) if not isinstance(raw.get(key), (dict, list)) else None})
+    return {
+        "version": str(row.get("rubric") or rubric.RUBRIC)[:10],
+        "axes": axes,
+        "base": res["base"],
+        "cap": res["cap"],
+        "cap_by": res["cap_by"],
+        "capped": res["capped"],
+        "cap_reason": rubric.cap_reason(row, res)[:300] if res["capped"] else "",
+        "flags": res["flags"],
+        # флаги, которые балл не срезали или срезали слабее «навыки + 2»: показываем отдельной строкой
+        "flag_lines": [{"flag": f, "cap": c, "text": t[:300]} for f, c, t in rubric.flag_lines(row, res)],
+        "confidence": res["confidence"],
+        "warnings": warnings,
+        "to_ten": str(row.get("to_ten") or "")[:300],
+        "notes": res["notes"],
+        "thresholds": thresholds,
+        "weights_custom": weights != rubric.DEFAULT_WEIGHTS or thresholds != rubric.DEFAULT_THRESHOLDS,
     }
 
 
@@ -860,9 +998,10 @@ def save_letter(payload):
     text = payload.get("text")
     if not isinstance(text, str):
         raise ValueError("нет текста")
-    m = re.fullmatch(r"letters/(\d{4}-\d{2}-\d{2})/([^/\\]+\.txt)", path_rel)
-    if not m or m.group(2).startswith(".") or ".." in path_rel:
-        raise ValueError("письмо можно сохранить только в letters/<ГГГГ-ММ-ДД>/<имя>.txt")
+    m = re.fullmatch(r"letters/(\d{4}-\d{2}-\d{2})/(" + LETTER_NAME + ")", path_rel)
+    if not m or not is_editable(path_rel):
+        raise ValueError("письмо можно сохранить только в letters/<ГГГГ-ММ-ДД>/<имя>.txt, "
+                         "в имени только буквы, цифры, точка, дефис и подчёркивание")
     dt.date.fromisoformat(m.group(1))
     day_dir = LETTERS / m.group(1)
     path = (day_dir / m.group(2)).resolve()
@@ -952,15 +1091,162 @@ def load_settings():
     return data if isinstance(data, dict) else {}
 
 
+AI_MODES = ("claude", "local", "api", "none")
+AI_MODE_LABELS = {"claude": "Claude Code", "local": "Локальная модель", "api": "Облачный API", "none": "Без ИИ"}
+
+
+def ai_mode():
+    mode = load_settings().get("ai_mode")
+    return mode if mode in AI_MODES else "claude"
+
+
 def save_settings(payload):
     with LOCK:
         data = load_settings()
         if "ai_mode" in payload:
-            if payload["ai_mode"] not in ("claude", "none"):
-                raise ValueError("режим: claude или none")
+            if payload["ai_mode"] not in AI_MODES:
+                raise ValueError("режим: claude, local, api или none")
             data["ai_mode"] = payload["ai_mode"]
         write_json(SETTINGS, data)
     return data
+
+
+# ---------- своя нейросеть: настройки и ключи ----------
+
+def ai_settings():
+    """state/ai.json: {"local": {"preset", "base_url", "model"}, "api": {...}}. Ключей здесь нет"""
+    data = read_json(AI_FILE, {})
+    data = data if isinstance(data, dict) else {}
+    out = {}
+    for mode in ("local", "api"):
+        cur = data.get(mode) if isinstance(data.get(mode), dict) else {}
+        preset = cur.get("preset") if cur.get("preset") in llm.PRESETS and mode in llm.PRESETS[cur.get("preset")]["modes"] \
+            else llm.DEFAULT_PRESET[mode]
+        p = llm.PRESETS[preset]
+        out[mode] = {"preset": preset, "base_url": str(cur.get("base_url") or p["base_url"])[:300],
+                     "model": str(cur.get("model") if cur.get("model") is not None else p["model"])[:160]}
+    return out
+
+
+def llm_cfg(mode):
+    """Настройки для llm.chat: формат API берётся из пресета"""
+    cur = ai_settings()[mode]
+    p = llm.PRESETS[cur["preset"]]
+    return {"kind": p["kind"], "base_url": cur["base_url"], "model": cur["model"], "mode": mode,
+            "label": p["label"] if cur["preset"] != "custom" else (llm.host_of(cur["base_url"]) or "свой адрес"),
+            "preset": cur["preset"], "key_need": p["key"]}
+
+
+def load_secrets():
+    data = read_json(SECRETS_FILE, {})
+    return data if isinstance(data, dict) and isinstance(data.get("keys"), dict) else {"keys": {}}
+
+
+def write_secrets(data):
+    """Ключи пишем с правами 600 (только владелец), папку state/ тоже закрываем от чужих"""
+    SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".secrets.", suffix=".tmp", dir=str(SECRETS_FILE.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, str(SECRETS_FILE))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.chmod(str(SECRETS_FILE), 0o600)
+
+
+def key_for(url):
+    """Ключ привязан к адресу (схема, хост, порт): на другой адрес он не уйдёт"""
+    try:
+        return str(load_secrets()["keys"].get(llm.origin(url)) or "")
+    except ValueError:
+        return ""
+
+
+def cfg_key(cfg):
+    """Ключ для запроса: только если пресету ключ нужен (Ollama без ключа) и только для этого адреса"""
+    return "" if cfg["key_need"] == "no" else key_for(cfg["base_url"])
+
+
+def key_state(mode):
+    cfg = llm_cfg(mode)
+    key = key_for(cfg["base_url"])
+    return {"saved": bool(key), "hint": llm.key_hint(key) if key else "", "need": cfg["key_need"]}
+
+
+def ai_public():
+    """Для страницы: режим, пресеты, настройки и только признак ключа (****abcd), сам ключ никогда"""
+    cfgs = ai_settings()
+    return {
+        "mode": ai_mode(),
+        "labels": AI_MODE_LABELS,
+        "presets": {k: {kk: v[kk] for kk in ("label", "kind", "base_url", "model", "key", "modes")} for k, v in llm.PRESETS.items()},
+        "local": {**cfgs["local"], "key": key_state("local"), "label": llm_cfg("local")["label"]},
+        "api": {**cfgs["api"], "key": key_state("api"), "label": llm_cfg("api")["label"]},
+        "secrets_file": "state/secrets.json",
+    }
+
+
+def save_ai(payload):
+    """Сохраняет пресет, адрес, модель и ключ режима local или api. Ключ в ответ не возвращается"""
+    mode = payload.get("mode")
+    if mode not in ("local", "api"):
+        raise ValueError("режим: local или api")
+    preset = payload.get("preset")
+    if preset not in llm.PRESETS or mode not in llm.PRESETS[preset]["modes"]:
+        raise ValueError("нет такого провайдера для этого режима")
+    p = llm.PRESETS[preset]
+    try:
+        base_url = llm.check_url(payload.get("base_url") or p["base_url"], mode)
+    except llm.LLMError as exc:
+        raise ValueError(str(exc))
+    model = " ".join(str(payload.get("model") or "").split())
+    if model and not llm.MODEL_RE.fullmatch(model):
+        raise ValueError("имя модели: буквы, цифры и . : / @ + - _ без пробелов")
+    key = payload.get("key")
+    if key is not None and not isinstance(key, str):
+        raise ValueError("ключ должен быть строкой")
+    key = (key or "").strip()
+    if key and not llm.KEY_RE.fullmatch(key):
+        raise ValueError("ключ выглядит неправильно: без пробелов и русских букв, от 8 символов")
+    with LOCK:
+        data = read_json(AI_FILE, {})
+        data = data if isinstance(data, dict) else {}
+        data[mode] = {"preset": preset, "base_url": base_url, "model": model}
+        write_json(AI_FILE, data)
+        if key or payload.get("clear_key"):
+            sec = load_secrets()
+            if key:
+                sec["keys"][llm.origin(base_url)] = key
+            else:
+                sec["keys"].pop(llm.origin(base_url), None)
+            write_secrets(sec)
+        if payload.get("activate"):
+            st = load_settings()
+            st["ai_mode"] = mode
+            write_json(SETTINGS, st)
+    return {**ai_public(), "gen": gen_state()}
+
+
+def test_ai(payload):
+    """«Проверить подключение»: короткий запрос к сохранённым настройкам режима"""
+    mode = payload.get("mode")
+    if mode not in ("local", "api"):
+        raise ValueError("режим: local или api")
+    cfg = llm_cfg(mode)
+    key = cfg_key(cfg)
+    if cfg["key_need"] == "yes" and not key:
+        raise ValueError(f"нет ключа для {cfg['label']}: вставьте его и сохраните")
+    try:
+        res = aitasks.ping(cfg, key)
+    except llm.LLMError as exc:
+        raise ValueError(llm.scrub(exc, key))
+    return {"ok": True, **res, "label": cfg["label"]}
 
 
 _CLAUDE = {"at": 0, "value": None}
@@ -1004,18 +1290,32 @@ def child_env():
 
 
 def gen_state():
-    """Можно ли запускать генерацию и почему нет"""
-    settings, claude = load_settings(), claude_status()
-    reason = ""
-    if not is_repo_root():
-        reason = "Генерация выключена: данные открыты не из корня репозитория (демо или --root)."
-    elif settings.get("ai_mode") == "none":
-        reason = "Выбран режим «без ИИ». Включить Claude Code можно в настройках."
-    elif not claude["found"]:
-        reason = "Claude Code не найден. Установите: npm install -g @anthropic-ai/claude-code, затем запустите claude и войдите."
-    elif not (PROFILE / "rules.md").exists():
+    """Можно ли запускать генерацию и почему нет. engine: кто будет делать работу (для подписей кнопок)"""
+    mode = ai_mode()
+    reason, engine = "", AI_MODE_LABELS[mode]
+    if mode == "none":
+        reason = "Выбран режим «без ИИ». Подключить ИИ можно в настройках."
+    elif mode == "claude":
+        if not is_repo_root():
+            reason = ("Claude Code работает только с данными в корне репозитория, а сейчас открыто "
+                      + ("демо. " if DEMO["on"] else "другую папку (--root). ")
+                      + "Можно выбрать локальную модель или облачный API в настройках.")
+        elif not claude_status()["found"]:
+            reason = "Claude Code не найден. Установите: npm install -g @anthropic-ai/claude-code, затем запустите claude и войдите."
+    else:
+        cfg = llm_cfg(mode)
+        engine = f"{cfg['label']} · {cfg['model']}" if cfg["model"] else cfg["label"]
+        try:
+            llm.check_url(cfg["base_url"], mode)
+            if not cfg["model"]:
+                reason = "Не указано имя модели: допишите его в настройках, блок «ИИ-помощник»."
+            elif cfg["key_need"] == "yes" and not key_for(cfg["base_url"]):
+                reason = f"Нет ключа для {cfg['label']}: добавьте его в настройках, блок «ИИ-помощник»."
+        except llm.LLMError as exc:
+            reason = f"Адрес API: {exc}"
+    if not reason and not (PROFILE / "rules.md").exists():
         reason = "Нет profile/rules.md: пройдите настройку на экране «Начало»."
-    return {"enabled": not reason, "reason": reason}
+    return {"enabled": not reason, "reason": reason, "mode": mode, "engine": engine}
 
 
 SOURCE_INFO = {
@@ -1155,6 +1455,7 @@ def settings_info():
         "settings": load_settings(),
         "claude": claude_status(),
         "gen": gen_state(),
+        "ai": ai_public(),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
         "fetch_cmd": f"cd {shell_quote(home_short(CODE_ROOT))} && python3 scripts/fetch.py",
         **sources_list(),
@@ -1170,41 +1471,93 @@ def shell_quote(s):
 
 # ---------- онбординг ----------
 
+class TooLarge(ValueError):
+    """Запрос или файл больше лимита: отвечаем 413"""
+
+
+def run_tool(cmd, timeout=30):
+    """Внешняя программа списком аргументов, без оболочки, с таймаутом. Вывод читаем кусками
+    и не больше MAX_RESUME_TEXT: сжатый файл может развернуться в сотни мегабайт, такое не копим"""
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except OSError:
+        return ""
+    expired = []
+
+    def kill():
+        expired.append(True)
+        proc.kill()
+    timer = threading.Timer(timeout, kill)
+    timer.start()
+    buf = bytearray()
+    try:
+        while len(buf) <= MAX_RESUME_TEXT:
+            chunk = proc.stdout.read(min(65536, MAX_RESUME_TEXT + 1 - len(buf)))
+            if not chunk:
+                break
+            buf += chunk
+        if len(buf) > MAX_RESUME_TEXT:
+            proc.kill()  # остальное не нужно
+        proc.stdout.close()
+        proc.wait()
+    finally:
+        timer.cancel()
+    if expired and len(buf) <= MAX_RESUME_TEXT:
+        raise ValueError("файл читается дольше 30 секунд. Вставьте текст резюме в поле «Вставить текстом».")
+    return bytes(buf[:MAX_RESUME_TEXT]).decode("utf-8", "replace")
+
+
 def extract_resume(payload):
-    """Текст резюме из загруженного файла: md/txt как есть, docx/rtf через textutil, pdf через pdftotext"""
-    name = os.path.basename(payload.get("name") or "resume.txt")
-    raw = base64.b64decode(payload.get("data") or "")
-    if len(raw) > 15 * 1024 * 1024:
-        raise ValueError("файл больше 15 МБ")
+    """Текст резюме из загруженного файла: md/txt как есть, docx через textutil (или свой разбор), pdf через pdftotext"""
+    name = os.path.basename(str(payload.get("name") or "resume.txt"))[:120]
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext not in RESUME_EXT:
+        raise ValueError("Подходят файлы .pdf, .docx, .txt и .md. Другой формат откройте, скопируйте текст "
+                         "и вставьте его в поле «Вставить текстом».")
+    try:
+        raw = base64.b64decode(str(payload.get("data") or ""), validate=True)
+    except ValueError:
+        raise ValueError("файл пришёл повреждённым, попробуйте ещё раз")
+    if len(raw) > MAX_RESUME_BYTES:
+        raise TooLarge("файл больше 10 МБ")
     text, how = "", ""
-    if ext in ("md", "txt", "markdown", ""):
+    if ext in ("md", "txt"):
         for enc in ("utf-8-sig", "cp1251"):
             try:
-                text = raw.decode(enc)
+                text = raw.decode(enc)[:MAX_RESUME_TEXT]
                 break
             except UnicodeDecodeError:
                 continue
         how = "как есть"
-    elif ext in ("docx", "rtf", "doc", "odt", "pdf"):
-        with tempfile.TemporaryDirectory() as tmp:
-            src = pathlib.Path(tmp) / ("resume." + ext)
-            src.write_bytes(raw)
+    else:
+        # содержимое должно совпадать с расширением: PDF начинается с %PDF-, DOCX это zip (PK\x03\x04)
+        magic = {"pdf": b"%PDF-", "docx": b"PK\x03\x04"}[ext]
+        if not raw.startswith(magic):
+            raise ValueError(f"Файл не похож на {ext.upper()}. Откройте резюме, скопируйте текст и вставьте "
+                             "его в поле «Вставить текстом».")
+        # имя временного файла задаёт сервер, имя от браузера в команду не попадает
+        fd, tmp = tempfile.mkstemp(prefix="prichal-resume-", suffix="." + ext)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
             if ext == "pdf":
                 tool = shutil.which("pdftotext")
                 if tool:
-                    out = subprocess.run([tool, "-layout", "-enc", "UTF-8", str(src), "-"], capture_output=True, timeout=60)
-                    text, how = out.stdout.decode("utf-8", "ignore"), "pdftotext"
+                    text, how = run_tool([tool, "-enc", "UTF-8", "-l", "20", tmp, "-"]), "pdftotext"
             else:
                 tool = shutil.which("textutil")
                 if tool:
-                    out = subprocess.run([tool, "-convert", "txt", "-stdout", str(src)], capture_output=True, timeout=60)
-                    text, how = out.stdout.decode("utf-8", "ignore"), "textutil"
-                elif ext == "docx":
-                    text, how = docx_text(src), "разбор docx"
+                    text, how = run_tool([tool, "-convert", "txt", "-format", "docx", "-stdout", tmp]), "textutil"
+                if not text.strip():
+                    text, how = docx_text(tmp)[:MAX_RESUME_TEXT], "разбор docx"
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     if not text.strip():
         hint = {"pdf": "Для PDF нужна программа pdftotext (brew install poppler). ",
-                "docx": "Не получилось прочитать DOCX. ", "doc": "Старый формат DOC без textutil не читается. "}.get(ext, "")
+                "docx": "Не получилось прочитать DOCX. "}.get(ext, "")
         raise ValueError(hint + "Откройте резюме, скопируйте текст и вставьте его в поле «Вставить текстом».")
     text = re.sub(r"[ \t]+\n", "\n", text.replace("\r\n", "\n"))
     text = re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
@@ -1360,6 +1713,7 @@ def onboarding_state():
         **sources_list(),
         "claude": claude_status(),
         "settings": load_settings(),
+        "ai": ai_public(),
     }
 
 
@@ -1440,7 +1794,7 @@ def build_rules(d):
         f"- Формат: {fmt_line}."
         + (" Офис в другом городе: минус, но не отсев (готов к переезду)." if d["relocate"] else " Офис в другом городе: не интересно."),
         "- Частичная занятость и фриланс: " + ("показывать, но ниже основной работы." if d["freelance"] else "не интересно."),
-        "- Зарплата: " + (f"ориентир от {d['salary']}, ниже не отсекать, просто показывать." if d["salary"] else "порог не задан, просто показывать."),
+        "- Зарплата: " + (f"желаемая от {d['salary']}, ниже не отсекать, просто показывать." if d["salary"] else "желаемая не задана, просто показывать."),
         f"- Сильные стороны (плюс к баллу): {', '.join(d['stack']) or 'по резюме'}.",
         "- Домены-плюсы: не заданы.",
         "- Пробелы (не стоп, если не главное требование): всё, чего нет в резюме.",
@@ -1448,8 +1802,10 @@ def build_rules(d):
     ]
     if d["freelance"]:
         lines.append(f"- Фриланс-заказы, которые беру: задачи по стеку из резюме ({', '.join(d['stack'][:6]) or 'по резюме'}).")
-    lines += [
-        "",
+    # свои веса из прежнего rules.md при повторном онбординге не сбрасываем
+    old_weights = (d.get("weights_md") or "").strip()
+    weights = ["## Веса оценки", ""] + old_weights.splitlines() + [""] if old_weights else WEIGHTS_SECTION
+    lines += [""] + weights + [
         "## Факты",
         "",
         "Даты и формулировки, которые нельзя менять:",
@@ -1472,6 +1828,21 @@ def build_rules(d):
         "",
     ]
     return "\n".join(lines)
+
+
+# раздел «## Веса оценки» для нового rules.md: веса по умолчанию из scripts/rubric.py
+WEIGHTS_SECTION = [
+    "## Веса оценки",
+    "",
+    "Балл вакансии считает `scripts/rubric.py`. Агент ставит пять осей от 0 до 10, итог это среднее с весами, "
+    "округлённое вниз. Чтобы что-то стало важнее, увеличьте его вес, неважное поставьте 0 (в сумме не обязательно 100). "
+    "Пороги задают, с какого балла вердикт «откликаться» и «можно». После правки весов интерфейс пересчитает баллы сам.",
+    "",
+] + [f"- {rubric.AXIS_LABELS[k]}: {rubric.DEFAULT_WEIGHTS[k]}" for k in rubric.AXES] + [
+    f"- Откликаться от: {rubric.DEFAULT_THRESHOLDS['go']}",
+    f"- Можно от: {rubric.DEFAULT_THRESHOLDS['maybe']}",
+    "",
+]
 
 
 def word_rx(word):
@@ -1540,6 +1911,7 @@ def save_profile(payload):
         raise ValueError("укажите имя: оно пойдёт в подпись письма")
     rules_path = PROFILE / "rules.md"
     with LOCK:
+        d["weights_md"] = rubric.rules_section(read_text(rules_path), "Веса оценки")
         cfg = build_config(d)
         indent = json_indent(read_text(CONFIG)) if CONFIG.exists() else 1
         backups = [b for b in (backup(rules_path), backup(CONFIG)) if b]
@@ -1569,14 +1941,17 @@ PROMPTS = {
     ),
     "score_date": (
         "Прочитай .claude/agents/vacancy-scorer.md и оцени вакансии из inbox/{date}/ по правилам этого агента. "
-        "Запиши digest/{date}-scores.md и digest/{date}-scores.json, у каждой записи json заполни match, gaps, pros, risks и requirements. "
-        "Ничего не отправляй. В конце одной строкой: сколько вакансий оценено."
+        "Запиши digest/{date}-scores.json (у вакансий оси по рубрике v1: axes, axes_why, caps, cap_reason, confidence, why, to_ten, "
+        "match, gaps, pros, risks, requirements; балл и вердикт не пиши, их посчитает scripts/rubric.py) и digest/{date}-scores.md "
+        "с маркерами таблицы и разборами. Ничего не отправляй. В конце одной строкой: сколько вакансий оценено."
     ),
     "score_file": (
         "Прочитай .claude/agents/vacancy-scorer.md и оцени по правилам этого агента одну вакансию: {file}. "
-        "Добавь или обнови её запись в digest/{date}-scores.json (поля file, score, verdict, why, match, gaps, pros, risks, requirements), "
+        "Добавь или обнови её запись в digest/{date}-scores.json: у вакансии поля по рубрике v1 (file, rubric, axes, axes_why, caps, "
+        "cap_reason, confidence, why, to_ten, match, gaps, pros, risks, requirements, балл и вердикт не пиши), у заказа как раньше "
+        "(file, score, verdict, why, match, gaps, pros, risks). "
         "остальные записи в файле не трогай. Если есть digest/{date}-scores.md, допиши туда разбор этой вакансии блоком «### ...» со строкой «- Файл: {file}». "
-        "Ничего не отправляй. В конце одной строкой: балл и вердикт."
+        "Ничего не отправляй. В конце одной строкой: оси через косую черту и флаги, если есть."
     ),
 }
 TOOL_WORDS = {"Read": "читает", "Write": "пишет", "Edit": "правит", "Grep": "ищет в", "Glob": "смотрит файлы"}
@@ -1586,17 +1961,29 @@ GUARDED = ("scripts", ".claude", "profile", "examples")
 GUARDED_FILES = ("CLAUDE.md", "README.md", "config.json", "config.example.json", "tracker.csv", "Вакансии.command")
 
 
-def claude_cmd(prompt, edit_globs):
+def claude_cmd(prompt, edit_globs, max_turns=40):
     """Команда запуска Claude Code. Инструменты только файловые (--tools), без Bash и сети;
     правка разрешена только по маскам edit_globs (Edit(...) покрывает и Write), остальное
-    в режиме dontAsk отклоняется без вопросов. MCP-серверы пользователя не подключаем"""
-    allowed = ["Read", "Grep", "Glob"] + [f"Edit(./{g})" for g in edit_globs]
+    в режиме dontAsk отклоняется без вопросов. MCP-серверы пользователя не подключаем.
+    В промпте только пути к файлам: текст вакансии агент читает сам, в argv его нет.
+    Чтение (Read, Grep, Glob) тоже только внутри корня данных (./**), вне его отказ.
+    Потолки: ходов (--max-turns) и денег (--max-budget-usd), сессия не сохраняется на диск"""
+    for g in edit_globs:
+        # маски склеиваются через запятую: запятая, скобка, звёздочка или пробел в имени дали бы агенту
+        # право править что угодно, поэтому такие имена не пускаем совсем
+        if not SAFE_GLOB_RE.fullmatch(g) or ".." in g:
+            raise ValueError("недопустимое имя файла для задачи ИИ")
+    # читать только внутри папки данных: без маски Read открыл бы и ~/.ssh
+    allowed = ["Read(./**)", "Grep(./**)", "Glob(./**)"] + [f"Edit(./{g})" for g in edit_globs]
     return [claude_status()["path"], "-p", prompt,
             "--tools", "Read,Grep,Glob,Write,Edit",
             "--permission-mode", "dontAsk",
             "--allowedTools", ",".join(allowed),
             "--disallowedTools", "Bash,WebFetch,WebSearch",
             "--strict-mcp-config",
+            "--max-turns", str(max_turns),
+            "--max-budget-usd", MAX_BUDGET_USD,
+            "--no-session-persistence",
             "--output-format", "stream-json", "--verbose"]
 
 
@@ -1675,6 +2062,7 @@ def start_job(payload):
     gen = gen_state()
     if not gen["enabled"]:
         raise ValueError(gen["reason"])
+    mode = gen["mode"]
     today = dt.date.today().isoformat()
     file, date = (payload.get("file") or "").strip(), (payload.get("date") or "").strip()
     extra = {}
@@ -1682,10 +2070,11 @@ def start_job(payload):
         path = letter_path(file)
         file = rel(path)
         if not is_editable(file):
-            raise ValueError("Проверять можно только письма из letters/<дата>/. Образцы не трогаем.")
+            raise ValueError("Проверять можно только письма из letters/<дата>/ с именем из букв, цифр, точки, "
+                             "дефиса и подчёркивания. Образцы не трогаем.")
         facts = rel(facts_path(path))
         prompt = PROMPTS["factcheck"].format(file=file, facts=facts)
-        target, globs = file, [file, facts]
+        target, globs, key = file, [file, facts], "factcheck"
     elif action == "letter" or (action == "score" and file):
         path = (ROOT / file).resolve()
         if INBOX.resolve() not in path.parents or path.suffix != ".md" or not path.is_file():
@@ -1702,9 +2091,10 @@ def start_job(payload):
             extra["date"] = date
             globs = [f"digest/{date}-scores.json", f"digest/{date}-scores.md"]
     else:
-        if not DAY_RE.fullmatch(date) or not (INBOX / date).is_dir():
+        if not DAY_RE.fullmatch(date) or not is_inbox_day(INBOX / date):
             raise ValueError("нет папки inbox/<дата>")
-        prompt = PROMPTS["score_date"].format(date=date)
+        key = "score_date"
+        prompt = PROMPTS[key].format(date=date)
         target, extra["date"] = f"inbox/{date}/", date
         globs = [f"digest/{date}-scores.json", f"digest/{date}-scores.md"]
     with LOCK:
@@ -1713,13 +2103,16 @@ def start_job(payload):
             if job["action"] == action and job["target"] == target:
                 return job_public(job)
         if len(running) >= MAX_JOBS:
-            raise ValueError(f"Уже идут {len(running)} задачи Claude Code. Дождитесь, пока закончится хотя бы одна.")
+            raise ValueError(f"Уже идут {len(running)} задачи ИИ. Дождитесь, пока закончится хотя бы одна.")
         job_id = dt.datetime.now().strftime("%Y%m%d-%H%M%S-") + str(len(JOBS) + 1)
         job = {"id": job_id, "action": action, "target": target, "status": "running", "step": "запускается",
                "started": time.time(), "finished": None, "result": "", "files": [], "letter": "",
-               "outside": [], "log": f"state/jobs/{job_id}.log", **extra}
+               "outside": [], "log": f"state/jobs/{job_id}.log", "engine": gen["engine"], "mode": mode, **extra}
         JOBS[job_id] = job
-    cmd = claude_cmd(prompt, globs)
+    if mode in ("local", "api"):
+        threading.Thread(target=run_api_job, args=(job, mode, key), daemon=True).start()
+        return job_public(job)
+    cmd = claude_cmd(prompt, globs, MAX_TURNS[key])
     threading.Thread(target=run_job, args=(job, cmd), daemon=True).start()
     return job_public(job)
 
@@ -1749,7 +2142,14 @@ def run_job(job, cmd):
             if proc.returncode and not job["result"]:
                 job["result"] = f"claude завершился с кодом {proc.returncode}, подробности в {job['log']}"
     except Exception as exc:  # noqa: BLE001
-        job["status"], job["result"] = "error", str(exc)
+        job["status"], job["result"] = "error", public_error(exc)
+    if job["action"] == "score" and job["status"] == "done":
+        rescore_day(job)
+    finish_job(job, before, guard_before)
+
+
+def finish_job(job, before, guard_before):
+    """Общий хвост задачи: какие файлы поменялись, какое письмо открыть, не тронуто ли лишнее"""
     after = snapshot()
     changed = sorted(p for p, m in after.items() if before.get(p) != m)
     files = related_files(job, changed)
@@ -1764,6 +2164,109 @@ def run_job(job, cmd):
     outside = sorted(p for p in set(guard_before) | set(guard_after) if guard_before.get(p) != guard_after.get(p))
     job.update(files=files, letter=letter, outside=outside[:20], finished=time.time())
     PROCS.pop(job["id"], None)
+
+
+def rescore_day(job):
+    """После оценки через Claude Code: балл, вердикт, таблица и TOP в digest/<дата>-scores.* по рубрике.
+    Агент без Bash и сам rubric.py не запустит, поэтому считает сервер. Записи без осей не трогаем"""
+    date = job.get("date", "")
+    js = DIGEST / f"{date}-scores.json"
+    if not DAY_RE.fullmatch(date) or not js.is_file():
+        return
+    md = DIGEST / f"{date}-scores.md"
+    try:
+        rubric.update_files(js, PROFILE / "rules.md" if (PROFILE / "rules.md").exists() else None,
+                            md if md.exists() else None)
+    except (OSError, ValueError) as exc:
+        job["result"] = (job.get("result") or "") + f" Пересчёт по рубрике не удался: {public_error(exc)}"
+
+
+API_TIMEOUT = {"score_date": 60 * 60}  # оценка целого дня локальной моделью идёт долго
+
+
+def run_api_job(job, mode, key_name):
+    """Задача в режимах «Локальная модель» и «Облачный API»: запросы собирает и ответы пишет код
+    (scripts/aitasks.py), у модели нет файлов и инструментов. Лог без ключа и без заголовков"""
+    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = ROOT / job["log"]
+    before, guard_before = snapshot(), guard_snapshot()
+    cfg = llm_cfg(mode)
+    key = cfg_key(cfg)
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            def write_log(text):
+                log.write(llm.scrub(text, key).rstrip("\n") + "\n")
+                log.flush()
+
+            def step(text):
+                job["step"] = text[:120]
+            write_log(f"режим: {AI_MODE_LABELS[mode]}; {cfg['label']} · {cfg['model']} · {cfg['base_url']}; "
+                      f"задача: {job['action']} {job['target']}; ключ: {'есть' if key else 'нет'}")
+            ctx = aitasks.Ctx(ROOT, CODE_ROOT, cfg, key, owner_name=parse_rules().get("name", ""),
+                              log=write_log, step=step, by=job["engine"],
+                              deadline=time.time() + API_TIMEOUT.get(key_name, JOB_TIMEOUT))
+            job["result"] = api_task(job, ctx)
+            job["status"] = "done"
+            write_log("готово: " + job["result"])
+    except (llm.LLMError, ValueError, OSError) as exc:
+        job["status"], job["result"] = "error", public_error(llm.scrub(exc, key))
+        try:
+            with log_path.open("a", encoding="utf-8") as log:
+                log.write("ошибка: " + job["result"] + "\n")
+        except OSError:
+            pass
+    except Exception as exc:  # noqa: BLE001
+        job["status"], job["result"] = "error", public_error(llm.scrub(f"{exc.__class__.__name__}: {exc}", key))
+    finish_job(job, before, guard_before)
+
+
+def api_task(job, ctx):
+    """Сама работа: оценка (файл или день), письмо с проверкой фактов, проверка письма. Возвращает итог строкой"""
+    action, target = job["action"], job["target"]
+    if action == "score":
+        date = job["date"]
+        if target.endswith(".md"):
+            files = [(target, kind_of({"file": target}))]
+        else:
+            # день: только вакансии без оценки, уже оценённые не трогаем (и не платим за них второй раз)
+            scored = day_scores(date)[0]
+            index = read_json(INBOX / date / "index.json", [])
+            files = [(i["file"], kind_of(i)) for i in index if isinstance(i, dict) and isinstance(i.get("file"), str)
+                     and i["file"].startswith(f"inbox/{date}/") and (ROOT / i["file"]).is_file() and i["file"] not in scored]
+            if not files:
+                return "Все вакансии этого дня уже оценены."
+        done, failed = aitasks.score_files(ctx, date, files)
+        if len(files) == 1 and done:
+            return "Оценка: " + aitasks.score_summary(done[0])
+        return f"Оценено {len(done)} из {len(files)}" + (f", не получилось {len(failed)} (подробности в логе)" if failed else "")
+    if action == "letter":
+        file = target
+        row = day_scores(job.get("date") or file.split("/")[1])[0].get(file, {}) if file.count("/") >= 2 else {}
+        analysis = "\n".join(x for x in (
+            f"Почему: {row.get('why')}" if row.get("why") else "",
+            f"Совпало: {', '.join(as_list(row.get('match')))}" if row.get("match") else "",
+            f"Не хватает: {', '.join(as_list(row.get('gaps')))}" if row.get("gaps") else "") if x)
+        letter, fixed, left = aitasks.write_letter(ctx, file, kind_of({"file": file}), job["base"], analysis)
+        job["letter"] = letter
+        out = f"Письмо: {letter}."
+        if fixed:
+            out += " Поправлено: " + ", ".join(fixed) + "."
+        try:
+            fc = aitasks.factcheck(ctx, letter)
+            out += f" Проверка фактов: подтверждено {fc['confirmed']} из {fc['total']}"
+            out += f", цитат не найдено {fc['not_found']}." if fc["not_found"] else "."
+        except llm.LLMError as exc:
+            out += f" Проверка фактов не прошла: {exc}. Запустите её на экране письма."
+        if left:
+            out += " Замечания: " + "; ".join(left) + "."
+        return out
+    fc = aitasks.factcheck(ctx, target)
+    out = f"Подтверждено {fc['confirmed']} из {fc['total']}"
+    if fc["not_found"]:
+        out += f", цитат не найдено в резюме {fc['not_found']}"
+    if fc["style"]:
+        out += ". Стиль: " + "; ".join(fc["style"])
+    return out + "."
 
 
 def timeout_job(job):
@@ -1791,7 +2294,11 @@ def track_event(job, line):
                 job["step"] = "думает"
     elif ev.get("type") == "result":
         job["result"] = str(ev.get("result") or "")[:800]
-        if ev.get("is_error"):
+        stop = {"error_max_turns": "Остановлено: агент сделал больше ходов, чем разрешено (--max-turns).",
+                "error_max_budget_usd": f"Остановлено: задача упёрлась в потолок расходов {MAX_BUDGET_USD} $ (--max-budget-usd)."}
+        if ev.get("subtype") in stop:
+            job["result"] = (stop[ev["subtype"]] + " " + job["result"]).strip()
+        if ev.get("is_error") or ev.get("subtype") in stop:
             job["status"] = "error"
 
 
@@ -1813,6 +2320,7 @@ def summary():
         "claude": claude_status(),
         "gen": gen_state(),
         "settings": load_settings(),
+        "ai_mode": ai_mode(),
         "statuses": STATUSES,
         "jobs": jobs_snapshot(),
     }
@@ -1824,7 +2332,28 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+ABS_PATH_RE = re.compile(r"(?<![\w:/.~])/(?:[^\s'\"/]+/)+[^\s'\"/]*")
+
+
+def public_error(exc):
+    """Текст ошибки для страницы: без абсолютных путей (имя пользователя, устройство диска).
+    Пути внутри данных показываем от корня данных, остальные только именем файла"""
+    text = str(exc) or exc.__class__.__name__
+    for base in sorted({str(ROOT), str(CODE_ROOT)}, key=len, reverse=True):
+        text = text.replace(base + os.sep, "").replace(base, ".")
+    text = ABS_PATH_RE.sub(lambda m: "…/" + m.group(0).rstrip("/").rsplit("/", 1)[-1], text)
+    home = str(pathlib.Path.home())
+    return text.replace(home, "~")[:500]
+
+
+# лимит тела POST по адресу; остальным хватает MAX_JSON_BODY
+BODY_LIMITS = {"/api/onboarding/extract": MAX_UPLOAD_BODY}
+
+
 class Handler(BaseHTTPRequestHandler):
+    # медленный или зависший клиент не держит поток дольше 30 секунд
+    timeout = 30
+
     def log_message(self, *args):
         pass
 
@@ -1844,8 +2373,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def host_ok(self):
         # защита от DNS rebinding: отвечаем только на запросы к 127.0.0.1/localhost
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-        return host in ("127.0.0.1", "localhost", "::1")
+        # Host целиком: имя из списка и, если есть, порт этого сервера (без хвостов вроде «127.0.0.1:x@чужой-хост»)
+        m = re.fullmatch(r"(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?", (self.headers.get("Host") or "").strip())
+        if not m:
+            return False
+        return m.group(2) is None or int(m.group(2)) == self.server.server_address[1]
 
     def do_GET(self):
         if not self.host_ok():
@@ -1875,12 +2407,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, {**claude_status(refresh=bool(one("refresh"))), "gen": gen_state()})
             elif url.path == "/api/onboarding":
                 self.send(200, onboarding_state())
+            elif url.path == "/api/ai":
+                self.send(200, {**ai_public(), "gen": gen_state()})
             elif url.path == "/api/jobs":
                 self.send(200, {"jobs": jobs_snapshot(), "gen": gen_state()})
             else:
                 self.send(404, {"error": "not found"})
         except Exception as exc:  # noqa: BLE001
-            self.send(400, {"error": str(exc)})
+            self.send(400, {"error": public_error(exc)})
 
     def do_POST(self):
         # защита от чужих страниц в браузере: свой заголовок X-Prichal межсайтовая страница без
@@ -1888,12 +2422,29 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         host = self.headers.get("Host", "")
         if (not self.host_ok() or self.headers.get("X-Prichal") != "1"
-                or (origin and urllib.parse.urlparse(origin).netloc != host)):
+                or (origin and origin != "http://" + host.strip())):
             return self.send(403, {"error": "forbidden"})
+        path = urllib.parse.urlparse(self.path).path
+        # без Content-Length не читаем (411), больше лимита не читаем (413), не JSON не разбираем (415)
+        length = self.headers.get("Content-Length")
+        if length is None or self.headers.get("Transfer-Encoding"):
+            return self.send(411, {"error": "нужен заголовок Content-Length"})
         try:
-            size = int(self.headers.get("Content-Length") or 0)
-            if size < 0 or size > 25 * 1024 * 1024:
-                raise ValueError("неверный размер запроса")
+            size = int(length)
+        except ValueError:
+            return self.send(400, {"error": "неверный Content-Length"})
+        limit = BODY_LIMITS.get(path, MAX_JSON_BODY)
+        if size < 0:
+            return self.send(400, {"error": "неверный Content-Length"})
+        if size > limit:
+            self.close_connection = True
+            big = "файл больше 10 МБ" if path in BODY_LIMITS else f"запрос больше {limit // (1024 * 1024)} МБ"
+            return self.send(413, {"error": big})
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self.close_connection = True
+            return self.send(415, {"error": "нужен Content-Type: application/json"})
+        try:
             payload = json.loads(self.rfile.read(size) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("ожидается JSON-объект")
@@ -1909,15 +2460,19 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/onboarding/resume": save_resume,
                 "/api/onboarding/profile": save_profile,
                 "/api/run": start_job,
+                "/api/ai": save_ai,
+                "/api/ai/test": test_ai,
             }
-            fn = routes.get(urllib.parse.urlparse(self.path).path)
+            fn = routes.get(path)
             if not fn:
                 return self.send(404, {"error": "not found"})
             self.send(200, fn(payload))
         except Conflict as exc:
-            self.send(409, {"error": str(exc), "conflict": True})
+            self.send(409, {"error": public_error(exc), "conflict": True})
+        except TooLarge as exc:
+            self.send(413, {"error": public_error(exc)})
         except Exception as exc:  # noqa: BLE001
-            self.send(400, {"error": str(exc)})
+            self.send(400, {"error": public_error(exc)})
 
 
 def demo_copy():

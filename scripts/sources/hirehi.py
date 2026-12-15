@@ -4,7 +4,7 @@ import json
 import re
 import time
 
-from common import PAUSE, get, ld_blocks, to_text
+from common import PAUSE, get, http_url, ld_blocks, to_text
 
 
 def fetch_hirehi(cfg, log):
@@ -23,7 +23,8 @@ def fetch_hirehi(cfg, log):
             if block.get("@type") != "ItemList":
                 continue
             for el in block.get("itemListElement", []):
-                link = el.get("url", "")
+                # адрес из ld+json чужой страницы: только http(s)
+                link = http_url(el.get("url"))
                 m = re.search(r"-(\d+)$", link)
                 if not m:
                     continue

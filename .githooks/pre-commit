@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Страховка ветки main от личных данных.
+
+Срабатывает на ветке main (её публикуют), в том числе во время rebase на main и в detached HEAD,
+если ветку не удалось определить. Отклоняет коммит, если в индексе:
+- личные файлы на любом уровне: profile/, inbox/, letters/, digest/, state/, tracker.csv*, config.json*
+  (вместе с копиями вроде config.json.bak-...), *.pdf, *.docx;
+- новые строки с телефоном (8 или +7, потом 9xx, через пробелы, скобки, точки или дефисы) или e-mail,
+  кроме адресов на example.com/.org/.net, @users.noreply.github.com, noreply@... и git@github.com;
+- в текстах (.md, .txt, .csv, .json) ссылки t.me/<ник> и Telegram-ники вида @nick;
+- слова из необязательного списка стоп-слов вне репозитория: файл "$(git rev-parse --git-path info)/private-words",
+  по слову или фразе в строке (имя, фамилия, работодатели), регистр не важен.
+В examples/ и docs/ лежат вымышленные демо-данные и скриншоты: там не проверяются личные папки
+и Telegram-ники, а телефоны, почта и стоп-слова проверяются. Скриншоты (картинки) хук прочитать не может,
+снимайте их только с демо (web.py --demo).
+
+Включить (и для обычных коммитов, и для merge):
+  h="$(git rev-parse --git-path hooks)"; cp .githooks/pre-commit "$h/pre-commit"; cp .githooks/pre-commit "$h/pre-merge-commit"; chmod +x "$h/pre-commit" "$h/pre-merge-commit"
+Пропустить один раз, если сработало зря: git commit --no-verify
+"""
+import os
+import re
+import subprocess
+import sys
+
+PRIVATE_DIRS = ("profile", "inbox", "letters", "digest", "state")
+PRIVATE_FILES = ("tracker.csv", "config.json")
+PRIVATE_EXT = (".pdf", ".docx")
+DEMO_DIRS = ("examples/", "docs/")
+TEXT_EXT = (".md", ".txt", ".csv", ".json")
+PHONE_RE = re.compile(r"(?<![\w+])(?:\+7|8)[\s().-]*9\d\d[\s().-]*\d{3}[\s.-]*\d\d[\s.-]*\d\d(?!\d)")
+EMAIL_RE = re.compile(r"[\w.+-]+@(?:[\w-]+\.)+[A-Za-z]{2,}")
+SAFE_EMAIL_RE = re.compile(r"@(?:[\w-]+\.)*example\.(?:com|org|net)$|@users\.noreply\.github\.com$"
+                           r"|^(?:no-?reply|noreply)@|^git@github\.com$", re.I)
+TG_LINK_RE = re.compile(r"(?:t\.me|telegram\.me)/(?!s/)([A-Za-z]\w{3,31})", re.I)
+TG_NICK_RE = re.compile(r"(?<![\w.@/-])@([A-Za-z]\w{3,31})(?![\w/.-])")
+SAFE_NICKS = {"username", "example", "handle", "nickname", "channel", "your_nick"}
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+
+
+def current_branch():
+    """Имя ветки; во время rebase ветка, которую переписывают; иначе пусто (detached HEAD)"""
+    branch = git("symbolic-ref", "--quiet", "--short", "HEAD").strip()
+    if branch:
+        return branch
+    for name in ("rebase-merge/head-name", "rebase-apply/head-name"):
+        path = git("rev-parse", "--git-path", name).strip()
+        try:
+            with open(path, encoding="utf-8") as fh:
+                ref = fh.read().strip()
+        except OSError:
+            continue
+        return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+    return ""
+
+
+def private_words():
+    path = git("rev-parse", "--git-path", "info/private-words").strip()
+    if not path or not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return [w.strip().lower() for w in fh if w.strip() and not w.startswith("#")]
+
+
+branch = current_branch()
+if branch and branch != "main":
+    sys.exit(0)
+
+words = private_words()
+problems = []
+staged = [p for p in git("-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split("\0") if p]
+for path in staged:
+    low = path.lower()
+    parts = low.split("/")
+    name = parts[-1]
+    for w in words:
+        if w in low:
+            problems.append(f"стоп-слово в имени файла: {path}")
+    if name.endswith(PRIVATE_EXT) and not low.startswith(DEMO_DIRS):
+        problems.append(f"личный файл: {path}")
+        continue
+    if low.startswith("examples/"):
+        continue
+    if any(p in PRIVATE_DIRS for p in parts[:-1]) or name.startswith(PRIVATE_FILES):
+        problems.append(f"личный файл: {path}")
+
+current = ""
+diff = git("-c", "core.quotePath=false", "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR")
+for line in diff.splitlines():
+    if line.startswith("+++ "):
+        name = line[4:].strip('"')
+        current = name[2:] if name.startswith("b/") else ""
+        continue
+    if not line.startswith("+") or not current:
+        continue
+    text = line[1:]
+    low = text.lower()
+    for w in words:
+        if w in low:
+            problems.append(f"стоп-слово в {current}: {w}")
+    for m in PHONE_RE.finditer(text):
+        problems.append(f"телефон в {current}: {m.group(0)}")
+    for m in EMAIL_RE.finditer(text):
+        if not SAFE_EMAIL_RE.search(m.group(0)):
+            problems.append(f"e-mail в {current}: {m.group(0)}")
+    if current.startswith(DEMO_DIRS + ("tests/",)) or not current.lower().endswith(TEXT_EXT):
+        continue
+    for m in TG_LINK_RE.finditer(text):
+        if m.group(1).lower() not in SAFE_NICKS:
+            problems.append(f"ссылка на Telegram в {current}: {m.group(0)}")
+    for m in TG_NICK_RE.finditer(text):
+        if m.group(1).lower() not in SAFE_NICKS:
+            problems.append(f"Telegram-ник в {current}: @{m.group(1)}")
+
+if problems:
+    print("pre-commit: отказ, в ветке main похоже на личные данные:", file=sys.stderr)
+    for p in problems[:30]:
+        print("  " + p, file=sys.stderr)
+    if len(problems) > 30:
+        print(f"  и ещё {len(problems) - 30}", file=sys.stderr)
+    print("Личное держите в ветке personal. Если сработало зря: git commit --no-verify", file=sys.stderr)
+    sys.exit(1)

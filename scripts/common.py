@@ -2,6 +2,8 @@
 import html
 import json
 import re
+import urllib.error
+import urllib.parse
 import urllib.request
 
 UA = (
@@ -9,14 +11,44 @@ UA = (
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
 PAUSE = 1.5
+MAX_BYTES = 5_000_000  # ответ больше 5 МБ не читаем: страница вакансии столько не весит
+
+
+def http_url(url):
+    """Адрес, если он http(s) с хостом, иначе пустая строка (file:, javascript:, data: и т.п. отбрасываем)"""
+    url = str(url or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ""
+    return url if parts.scheme.lower() in ("http", "https") and parts.netloc else ""
+
+
+class _HttpOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Редиректы только на http(s): urllib сам по себе пустил бы и на ftp:"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not http_url(urllib.parse.urljoin(req.full_url, newurl)):
+            raise urllib.error.HTTPError(newurl, code, "редирект не на http(s) отклонён", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# TLS по умолчанию: проверка сертификата и имени хоста как в urlopen
+_OPENER = urllib.request.build_opener(_HttpOnlyRedirect)
 
 
 def get(url):
+    if not http_url(url):
+        raise ValueError(f"адрес не http(s), пропускаю: {str(url)[:120]}")
     req = urllib.request.Request(
         url, headers={"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9"}
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.read().decode("utf-8", "ignore")
+    with _OPENER.open(req, timeout=30) as resp:
+        data = resp.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        # сборщики ловят исключение и пишут его в лог вместе с источником
+        raise ValueError(f"ответ больше 5 МБ, отброшен: {url[:120]}")
+    return data.decode("utf-8", "ignore")
 
 
 def to_text(raw):

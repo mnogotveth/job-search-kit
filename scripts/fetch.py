@@ -13,17 +13,39 @@ import sys
 import time
 
 # хелперы реэкспортируются для старых скриптов, которые берут их из fetch
-from common import PAUSE, get, ld_blocks, money, to_text  # noqa: F401
+from common import PAUSE, get, http_url, ld_blocks, money, to_text  # noqa: F401
 from sources import DETAILS, SOURCES
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# id и источник идут в имя файла inbox/<дата>/<источник>-<id>.md: только буквы, цифры, _ . -
+SAFE_ID = re.compile(r"[\w.-]{1,80}")
+
+
+def bad_item(item):
+    """Почему вакансию нельзя записать (пустая строка, если можно). Данные приходят с чужих сайтов"""
+    if not isinstance(item, dict):
+        return "не словарь"
+    for field in ("source", "id"):
+        value = item.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
+        if not isinstance(value, str) or not SAFE_ID.fullmatch(value) or ".." in value:
+            return f"странный {field}: {str(value)[:80]!r}"
+    if not isinstance(item.get("title"), str):
+        return "нет названия"
+    if not http_url(item.get("url")):
+        return f"ссылка не http(s): {str(item.get('url'))[:80]!r}"
+    return ""
 
 
 def too_old(published, max_days):
     match = re.match(r"\d{4}-\d{2}-\d{2}", published or "")
     if not match:
         return False
-    posted = dt.date.fromisoformat(match.group(0))
+    try:
+        posted = dt.date.fromisoformat(match.group(0))
+    except ValueError:
+        return False
     return (dt.date.today() - posted).days > max_days
 
 
@@ -94,9 +116,14 @@ def main():
             log(f"{key}: источник упал: {exc}")
             continue
         for item in found:
+            why = bad_item(item)
+            if why:
+                log(f"{key}: пропускаю вакансию, {why}")
+                continue
+            item["id"] = str(item["id"])
             item["section"] = key
             item["kind"] = section.get("kind", "вакансия")
-        candidates += found
+            candidates.append(item)
 
     fresh, skipped = [], {"seen": 0, "filter": 0}
     for item in candidates:
@@ -144,15 +171,20 @@ def main():
             continue
         name = f"{item['source']}-{item['id']}.md"
         item["file"] = f"inbox/{args.date}/{name}"
-        index.append(item)
         if not args.dry_run:
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / name).write_text(render(item, text), encoding="utf-8")
+            # одна кривая вакансия не должна ронять прогон до записи seen.json и index.json
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / name).write_text(render(item, text), encoding="utf-8")
+            except Exception as exc:
+                log(f"{item['source']} {item['id']}: не записана: {exc}")
+                continue
             seen[f"{item['source']}:{item['id']}"] = {
                 "date": args.date,
                 "status": "new",
                 "title": item["title"],
             }
+        index.append(item)
 
     if not args.dry_run:
         if index:

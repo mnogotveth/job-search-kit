@@ -42,6 +42,11 @@ function toast(t, ms = 2600) {
   e._t = setTimeout(() => e.classList.remove("on"), ms);
 }
 const fail = e => toast(e.message || String(e), 5000);
+/* кто делает работу ИИ: Claude Code, своя локальная модель или облачный API */
+const AI_LABEL = {claude: "Claude Code", local: "Локальная модель", api: "Облачный API", none: "Без ИИ"};
+const AI_VIA = {claude: "Claude Code", local: "локальную модель", api: "облачный API", none: "ИИ"};
+const engine = () => ((S.sum || {}).gen || {}).engine || "ИИ";
+const aiVia = () => AI_VIA[((S.sum || {}).gen || {}).mode] || "ИИ";
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (e) {
     const t = document.createElement("textarea");
@@ -75,7 +80,9 @@ function ring(score, cls, size = "", src = "") {
   if (score == null || score === "") {
     return `<span class="ring ${size} none" title="Оценки нет"><svg viewBox="0 0 36 36"><circle class="t" cx="18" cy="18" r="15.5"/></svg><b>?</b></span>`;
   }
-  const v = Math.max(0, Math.min(10, +score)), sv = (Math.round(v * 10) / 10).toFixed(1), words = src === "words";
+  const v = Math.max(0, Math.min(10, +score)), words = src === "words";
+  // целый балл (рубрика v1) пишем без дроби: «8», а не «8,0»
+  const sv = Number.isInteger(v) ? String(v) : (Math.round(v * 10) / 10).toFixed(1);
   let dash = `${v * 10} 100`;
   if (words) { const n = Math.floor(v * 10 / 3); dash = "1.8 1.2 ".repeat(n) + "0 100"; }
   const title = (words ? "Посчитано по совпадению слов: " : "Оценка: ") + fmt(sv) + " из 10";
@@ -89,7 +96,9 @@ function vcls(v) {
   if (/мимо/.test(v)) return "no";
   return v ? "ok" : "none";
 }
-const vtext = i => i.verdict ? cap(i.verdict) : "Без оценки";
+const vtext = i => i.score_src === "words" ? "По словам" : i.verdict ? cap(i.verdict) : "Без оценки";
+// «стоит откликнуться» только по оценке ИИ: балл по словам грубый и обычно завышен
+const isGo = i => i.score_src === "ai" && vcls(i.verdict) === "go";
 const srcName = i => (i.source || "").startsWith("tg-") ? "telegram" : (i.source || "");
 // подписи источников как в настройках: в чипсах и карточках «hh.ru», «Хабр Карьера», в кнопке «Открыть на Хабр Карьере»
 const SRC_NAME = {hh: "hh.ru", habr: "Хабр Карьера", getmatch: "getmatch", hirehi: "hirehi", geekjob: "GeekJob", telegram: "Telegram",
@@ -143,7 +152,7 @@ function renderSide() {
   // считаем так же, как плашки в ленте: последний сбор, без скрытых, с фильтром «Вид»
   const latest = S.items.filter(i => i.date === s.latest && !i.hidden && (!F.kind || i.kind === F.kind));
   const unseen = latest.filter(i => !i.seen).length;
-  const go = latest.filter(i => vcls(i.verdict) === "go");
+  const go = latest.filter(isGo);
   const what = F.kind === "заказ" ? ["заказ", "заказа", "заказов"] : F.kind ? ["вакансия", "вакансии", "вакансий"] : ["вакансия или заказ", "вакансии и заказа", "вакансий и заказов"];
   const todo = S.apps.filter(a => grp(a) === "todo" && a.letters.length);
   const remind = S.apps.filter(a => grp(a) === "remind");
@@ -159,8 +168,9 @@ function renderSide() {
   remind.slice(0, 2).forEach(a => rows.push(`<a href="#tracker"><span class="dot sus"></span><span class="t">Напомнить «${esc(a.company || a.title)}»</span></a>`));
   interviews.slice(0, 2).forEach(a => rows.push(`<a href="#tracker"><span class="dot mid"></span><span class="t">Интервью: ${esc(a.company || a.title)}${a.interview ? ", " + esc(a.interview) : ""}</span></a>`));
   $("#today").innerHTML = rows.join("") || `<a class="faint" href="#feed"><span class="dot no"></span><span class="t">Пока тихо</span></a>`;
-  const c = s.claude, mode = (s.settings || {}).ai_mode;
+  const c = s.claude, mode = s.gen.mode || "claude";
   const ai = mode === "none" ? `<span class="dot no"></span><span><b>Без ИИ</b> · балл по словам</span>`
+    : mode !== "claude" ? `<span class="dot ${s.gen.enabled ? "" : "sus"}"></span><span title="${esc(s.gen.enabled ? AI_LABEL[mode] : s.gen.reason)}"><b>${esc(s.gen.engine)}</b> ${s.gen.enabled ? "" : "не настроена"}</span>`
     : c.found ? `<span class="dot"></span><span><b>Claude Code</b> ${s.gen.enabled ? "подключён" : "найден"}</span>`
       : `<span class="dot sus"></span><span><b>Claude Code</b> не найден</span>`;
   $("#sideStatus").innerHTML = `<div class="row">${ai}</div><div class="row">${svg("clock")}<span>${s.latest ? "Последний сбор: " + dshort(s.latest) : "Вакансий ещё не собирали"}</span></div>`;
@@ -228,7 +238,7 @@ function feedFiltered() {
     if (F.verdict === "top" && !i.top) return false;
     if (F.verdict === "ai" && i.score_src !== "ai") return false;
     if (F.verdict === "words" && i.score_src === "ai") return false;
-    if (F.verdict === "bad" && !/мимо|подозр/i.test(i.verdict || "")) return false;
+    if (F.verdict === "bad" && (i.score_src !== "ai" || !/мимо|подозр/i.test(i.verdict || ""))) return false;
     if (q && !`${i.title} ${i.company} ${i.why} ${i.city} ${i.formats} ${i.salary} ${(i.match || []).join(" ")} ${i.source}`.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -289,6 +299,7 @@ function card(i) {
   if (i.remind && i.remind <= todayISO() && i.status === "откликнулся") chips.push(`<span class="st-chip hot">напомнить</span>`);
   if (i.letters.length && !applied) chips.push(`<span class="st-chip">${svg("pen")}письмо готово</span>`);
   if (i.company_applied) chips.push(`<span class="st-chip hot">сюда уже был отклик</span>`);
+  if (i.rubric && /низк/i.test(i.confidence || "")) chips.push(`<span class="st-chip" title="Мало данных в вакансии: балл может сильно измениться">оценка неуверенная</span>`);
   const meta = [i.company || "компания не указана", short(i.formats, 42), short(i.city, 30)].filter(x => x && x !== "-");
   return `<div class="vc ${S.sel === i.file ? "sel" : ""} ${c === "no" || c === "sus" ? "dim" : ""} ${i.seen ? "seen" : "unseen"}" data-f="${esc(i.file)}"><span class="new" title="Новая"></span>
    <div class="lft">${ring(i.score, c, "", i.score_src)}${i.score_src === "words" ? `<span class="vdt words">по словам</span>` : ""}</div>
@@ -299,8 +310,10 @@ function card(i) {
     <div class="r3"><div class="r3l"><span class="src-n">${esc(srcLabel(srcName(i)))}</span><span>·</span><span>${esc(when(i))}</span>${chips.join("")}</div><span class="vd ${c} ${i.score_src === "words" ? "words" : ""}">${esc(vtext(i))}</span></div>
    </div></div>`;
 }
-const GROUPS = [["go", "Стоит откликнуться"], ["ok", "Можно посмотреть"], ["none", "Без оценки"], ["bad", "Мимо и подозрительное"]];
-const gkey = i => { const c = vcls(i.verdict); return c === "no" || c === "sus" ? "bad" : c; };
+const GROUPS = [["go", "Стоит откликнуться"], ["ok", "Можно посмотреть"], ["noai", "Без оценки ИИ"], ["bad", "Мимо и подозрительное"]];
+const GROUP_HINT = {noai: "балл по словам, с оценкой ИИ не сравнивать"};
+// балл по словам и вакансии без оценки отдельно: их нельзя смешивать с оценками ИИ
+const gkey = i => { if (i.score_src !== "ai") return "noai"; const c = vcls(i.verdict); return c === "no" || c === "sus" ? "bad" : c === "none" ? "noai" : c; };
 function sortItems(r) {
   const byDate = (a, b) => (b.date + (b.published || "")).localeCompare(a.date + (a.published || ""));
   return r.sort(F.sort === "date" ? byDate : (a, b) => (b.starred - a.starred) || ((b.score_src === "ai") - (a.score_src === "ai")) || ((b.score ?? -1) - (a.score ?? -1)) || byDate(a, b));
@@ -314,7 +327,7 @@ function renderFeed(keepDetail) {
   $("#cNew").textContent = latestItems.length;
   $("#cAll").textContent = allItems.length;
   $("#cHidden").textContent = base.filter(i => i.hidden).length;
-  const go = latestItems.filter(i => !i.hidden && vcls(i.verdict) === "go").length;
+  const go = latestItems.filter(i => !i.hidden && isGo(i)).length;
   const latest = S.sum.latest;
   $("#pillNew").innerHTML = latest ? `${cap(dshort(latest))} <b class="num">${latestItems.length}</b> ${plural(latestItems.length, "новая", "новых", "новых")}` : "Пока пусто";
   $("#pillGo").innerHTML = `<b class="num">${go}</b> ${plural(go, "стоит", "стоят", "стоят")} откликнуться`;
@@ -331,7 +344,7 @@ function renderFeed(keepDetail) {
     const xs = r.filter(i => gkey(i) === g);
     if (!xs.length) continue;
     const open = g !== "bad" || S.showBad || F.verdict === "bad" || xs.length + S.order.length <= 6 || !r.some(i => gkey(i) !== "bad");
-    html += `<div class="grp">${title} <span>${xs.length}</span>${g === "bad" && open && S.showBad && F.verdict !== "bad" ? `<button class="gbtn" data-bad>свернуть</button>` : ""}</div>`;
+    html += `<div class="grp">${title} <span>${xs.length}</span>${GROUP_HINT[g] ? `<small class="grp-h">${GROUP_HINT[g]}</small>` : ""}${g === "bad" && open && S.showBad && F.verdict !== "bad" ? `<button class="gbtn" data-bad>свернуть</button>` : ""}</div>`;
     if (open) { html += xs.map(card).join(""); S.order.push(...xs); }
     else html += `<button class="more" data-bad>Ещё ${xs.length} ${plural(xs.length, "вакансия", "вакансии", "вакансий")} с вердиктом «мимо» или «подозрительно»</button>`;
   }
@@ -389,7 +402,7 @@ function renderDetail(i, d, keepScroll) {
   const ljob = jobFor("letter", i.file), sjob = jobFor("score", i.file);
   const letterBtn = i.letters.length ? `<a class="btn primary" href="#letter/${encodeURIComponent(i.letters[0])}">${svg("pen")}Открыть письмо</a>`
     : ljob ? `<button class="btn primary" disabled><span class="spin"></span>Пишем письмо…</button>`
-      : `<button class="btn primary" data-a="write" title="${esc(gen.enabled ? "Claude Code напишет черновик по правилам letter-writer" : gen.reason)}">${svg("pen")}Написать письмо</button>`;
+      : `<button class="btn primary" data-a="write" title="${esc(gen.enabled ? engine() + " напишет черновик по правилам letter-writer" : gen.reason)}">${svg("pen")}Написать письмо</button>`;
   const statusSel = `<select class="input" data-a="status" style="height:34px"><option value="">${i.in_tracker ? "без статуса" : "статус: нет"}</option>${S.statuses.map(s => `<option ${s === i.status ? "selected" : ""}>${esc(s)}</option>`).join("")}${i.status && !S.statuses.includes(i.status) ? `<option selected>${esc(i.status)}</option>` : ""}</select>`;
   const metas = [
     salary(i.salary) && `<span class="meta">${svg("wallet")}<b>${esc(short(i.salary, 60))}</b></span>`,
@@ -401,13 +414,13 @@ function renderDetail(i, d, keepScroll) {
   ].filter(Boolean).join("");
   const words = i.score_src === "words", m = d.match || [], g = d.gaps || [];
   const why = d.why || (words ? `Оценки ИИ нет. Балл посчитан по словам: технологии из вашего профиля против текста вакансии. Совпало ${m.length}, не хватает ${g.length}.` : "Оценки пока нет.");
-  const who = d.score_src === "ai" ? `${svg("spark")}Оценил Claude Code · ${esc(d.scores_file)}`
+  const who = d.score_src === "ai" ? `${svg("spark")}Оценил ${esc(d.by || "Claude Code")}${d.rubric ? ", итог по рубрике " + esc(d.rubric.version) : ""} · ${esc(d.scores_file)}`
     : `${svg("type")}Посчитано по словам · навыков в профиле: ${d.skills.length}${d.skills.length ? "" : " (заполните profile/)"}`;
   const scoreBtn = d.score_src !== "ai" ? (sjob ? `<span class="muted" style="margin-left:auto;display:inline-flex;gap:6px;align-items:center"><span class="spin"></span>оцениваем…</span>`
-    : `<button class="btn sm" data-a="score" style="margin-left:auto">${svg("spark")}Оценить через Claude Code</button>`) : "";
+    : `<button class="btn sm" data-a="score" style="margin-left:auto" title="${esc(gen.enabled ? engine() : gen.reason)}">${svg("spark")}Оценить через ${esc(aiVia())}</button>`) : "";
   let reqs = "";
   if (d.requirements && d.requirements.length) {
-    reqs = `<div class="dsec"><div class="sect-t">Требования и ваше резюме</div><div class="reqs">${d.requirements.map(r => `<div class="req ${r.ok === false ? "nn" : ""}"><span class="ri ${r.ok === false ? "n" : "y"}">${svg(r.ok === false ? "x" : "check")}</span><span>${esc(r.text)}</span><small>${esc(r.note)}</small></div>`).join("")}</div></div>`;
+    reqs = `<div class="dsec"><div class="sect-t">Требования и ваше резюме</div><div class="reqs">${d.requirements.map(reqRow).join("")}</div></div>`;
   } else if (m.length || g.length) {
     reqs = `<div class="dsec"><div class="sect-t">Совпало и не хватает</div><div class="reqs">${m.map(x => `<div class="req"><span class="ri y">${svg("check")}</span><span>${esc(x)}</span><small>совпало</small></div>`).join("")}${g.map(x => `<div class="req nn"><span class="ri n">${svg("x")}</span><span>${esc(x)}</span><small>не хватает</small></div>`).join("")}</div></div>`;
   }
@@ -419,9 +432,10 @@ function renderDetail(i, d, keepScroll) {
   box.innerHTML = `<button class="btn sm d-close" style="margin-bottom:10px">${svg("left")}Назад к ленте</button><div class="dcard">
    <div class="dhead">${ring(i.score, c, "lg", i.score_src)}
     <div style="flex:1;min-width:0"><div class="dtitle"><h2>${esc(i.title)}</h2><button class="star-b ${i.starred ? "on" : ""}" data-a="star" title="${i.starred ? "Убрать из избранного" : "В избранное: поднимается наверх ленты"}">${svg("star")}</button></div>
-     <div class="co"><b style="color:var(--text);font-weight:600">${esc(i.company || "компания не указана")}</b><span class="vd ${c} ${words ? "words" : ""}">${esc(vtext(i))}</span>${i.kind === "заказ" ? `<span class="vd acc">заказ</span>` : ""}</div>
+     <div class="co"><b style="color:var(--text);font-weight:600">${esc(i.company || "компания не указана")}</b><span class="vd ${c} ${words ? "words" : ""}">${esc(vtext(i))}</span>${i.kind === "заказ" ? `<span class="vd acc">заказ</span>` : ""}${confLabel(d.rubric)}</div>
      <div class="metas">${metas}</div>
     </div></div>
+   ${rubricBlock(d.rubric, i.score)}
    <div class="dact">${letterBtn}${i.in_tracker ? "" : `<button class="btn" data-a="track">${svg("bookmark")}В трекер</button>`}<button class="btn" data-a="hide">${svg(i.hidden ? "eye" : "eyeoff")}${i.hidden ? "Вернуть" : "Скрыть"}</button><span class="sp"></span>${safeUrl(i.url) ? `<a class="btn ghost" href="${esc(safeUrl(i.url))}" target="_blank" rel="noopener noreferrer">${svg("ext")}Открыть на ${esc(srcOn(src))}</a>` : ""}</div>
    <div id="genHint"></div>
    ${i.company_applied ? `<div class="warnline">${svg("alert")}В эту компанию уже был отклик. Посмотрите на экране «Отклики».</div>` : ""}
@@ -438,6 +452,41 @@ function renderDetail(i, d, keepScroll) {
   });
   const note = $("#dNote");
   note.onchange = () => setItemStatus(i, {notes: note.value}, true);
+}
+/* требование: галочка (есть), тильда (смежное, partial), крестик (нет); метка must/nice */
+function reqRow(r) {
+  const st = r.ok === false ? (r.partial ? "p" : "n") : "y";
+  const icon = st === "y" ? "check" : st === "p" ? "half" : "x";
+  const tip = st === "p" ? "Смежное: в резюме есть похожее" : st === "n" ? "Нет в резюме" : "Есть в резюме";
+  const kind = r.kind ? `<em class="kind ${r.kind}" title="${r.kind === "must" ? "обязательно" : "будет плюсом"}">${r.kind}</em>` : "";
+  return `<div class="req ${st === "y" ? "" : "nn"} ${st === "p" ? "pp" : ""}"><span class="ri ${st}" title="${tip}">${svg(icon)}</span><span>${kind}${esc(r.text)}</span><small>${esc(r.note)}</small></div>`;
+}
+const CONF = {"высокая": "hi", "средняя": "mid", "низкая": "low"};
+function confLabel(rb) {
+  if (!rb || !rb.confidence) return "";
+  const k = CONF[rb.confidence.toLowerCase()] || "mid";
+  return `<span class="conf ${k}" title="Уверенность в оценке: насколько полны данные вакансии">уверенность: ${esc(rb.confidence.toLowerCase())}</span>`;
+}
+/* полоски пяти осей рубрики: значение, вес, подсказка axes_why; потолок и «до 10 не хватает» */
+function rubricBlock(rb, score) {
+  if (!rb) return "";
+  const rows = rb.axes.map(a => {
+    const off = a.value == null || !a.weight;
+    const lvl = a.value == null ? "" : a.value >= 8 ? "hi" : a.value >= 5 ? "mid" : "low";
+    const tip = [a.why, a.note].filter(Boolean).join(". ");
+    const sub = a.value == null ? a.note : a.why || a.note;
+    return `<div class="ax ${off ? "off" : ""}" title="${esc(tip)}"><span class="al">${esc(a.label)}</span><span class="bar"><i class="${lvl}" style="width:${a.value == null ? 0 : a.value * 10}%"></i></span><b>${a.value == null ? "-" : a.value}</b><small>${a.weight ? "вес " + fmt(a.weight) : "вес 0"}</small>${sub ? `<span class="aw">${esc(sub)}</span>` : ""}</div>`;
+  }).join("");
+  const bad = (rb.flags || []).some(f => f === "stop" || f === "suspicious");
+  const capLine = rb.capped && rb.cap_reason ? `<div class="hintbox ${bad && (rb.cap_by === "stop" || rb.cap_by === "suspicious") ? "bad" : "warn"} capline">${svg("alert")}<span><b>Ограничено:</b> ${esc(rb.cap_reason)}</span></div>` : "";
+  /* флаги, которые итог не срезали или срезали слабее «навыки + 2»: видны отдельно */
+  const fl = rb.flag_lines || [];
+  const flagLine = fl.length ? `<div class="hintbox ${fl.some(f => f.flag === "stop" || f.flag === "suspicious") ? "bad" : "warn"} capline">${svg("alert")}<span><b>Флаги:</b> ${fl.map(f => `${esc(f.text)} (потолок ${f.cap})`).join("; ")}</span></div>` : "";
+  const warns = rb.warnings && rb.warnings.length ? `<p class="rb-notes">${svg("alert")}В profile/rules.md, раздел «Веса оценки»: ${esc(rb.warnings.join("; "))}</p>` : "";
+  const toTen = rb.to_ten && score < 10 ? `<p class="toten"><b>До 10 не хватает:</b> ${esc(rb.to_ten)}</p>` : "";
+  const notes = rb.notes && rb.notes.length ? `<p class="rb-notes">${svg("alert")}Исправлено при подсчёте: ${esc(rb.notes.join("; "))}</p>` : "";
+  const foot = `Средняя с весами ${fmt(rb.base)}${rb.capped ? `, потолок ${rb.cap}` : ""}, итог округлён вниз. Откликаться от ${fmt(rb.thresholds.go)}, можно от ${fmt(rb.thresholds.maybe)}${rb.weights_custom ? " (свои веса из profile/rules.md)" : ""}.`;
+  return `<div class="dsec rb"><div class="sect-t">Из чего балл</div><div class="axes">${rows}</div>${capLine}${flagLine}${toTen}${notes}${warns}<div class="rb-foot">${foot}</div></div>`;
 }
 function genHint(reason) {
   const el = $("#genHint");
@@ -589,7 +638,7 @@ function renderLetter() {
   const vs = d.variants, k = Math.max(0, vs.findIndex(v => v.path === d.path));
   const seg = vs.length > 1 ? `<div class="seg" id="varSeg">${vs.map(v => `<button data-p="${esc(v.path)}" class="${v.path === d.path ? "on" : ""}">${esc(v.label)}</button>`).join("")}</div>` : `<span class="muted" style="font-size:13px">${esc(vs[0].label)}</span>`;
   const ljob = a.file && jobFor("letter", a.file);
-  const regen = a.file ? (ljob ? `<button class="btn sm" disabled><span class="spin"></span>Пишем…</button>` : `<button class="btn sm" id="regen" title="${esc(gen.enabled ? "Claude Code напишет новый вариант, этот останется" : gen.reason)}">${svg("refresh")}Новый вариант</button>`) : "";
+  const regen = a.file ? (ljob ? `<button class="btn sm" disabled><span class="spin"></span>Пишем…</button>` : `<button class="btn sm" id="regen" title="${esc(gen.enabled ? engine() + " напишет новый вариант, этот останется" : gen.reason)}">${svg("refresh")}Новый вариант</button>`) : "";
   const applied = isApplied(a);
   $("#letterBody").innerHTML = `<div class="lcol"><div class="card">
      <div class="ltool">${seg}<span class="sp"></span>${regen}</div>
@@ -685,7 +734,7 @@ async function markSent() {
 function factsCard(d) {
   const gen = S.sum.gen, f = d.facts, fjob = jobFor("factcheck", d.path), ro = !d.editable;
   // образцы вне letters/<дата>/ только читаем: ни проверки, ни правок из панели
-  const runBtn = label => ro ? "" : fjob ? `<button class="btn sm" disabled><span class="spin"></span>Проверяем…</button>` : `<button class="btn sm" id="fcRun" title="${esc(gen.enabled ? "Claude Code проверит письмо по правилам fact-checker" : gen.reason)}">${svg("shield")}${label}</button>`;
+  const runBtn = label => ro ? "" : fjob ? `<button class="btn sm" disabled><span class="spin"></span>Проверяем…</button>` : `<button class="btn sm" id="fcRun" title="${esc(gen.enabled ? engine() + " проверит письмо по правилам fact-checker" : gen.reason)}">${svg("shield")}${label}</button>`;
   if (!f || !Array.isArray(f.claims)) {
     return `<div class="card"><div class="card-h"><h3>Проверка фактов</h3><div class="r"><span class="vd no">не запускалась</span></div></div>
       <div class="fc-none">Проверка не запускалась. ${ro ? "Это образец только для чтения, его не проверяем." : `Агент fact-checker сверит каждое утверждение письма с резюме, уберёт выдумки и запишет результат в <code>${esc(d.facts_file)}</code>.<br>${runBtn("Запустить проверку")}
@@ -699,7 +748,7 @@ function factsCard(d) {
   const item = c => {
     if (c.status === "unconfirmed") {
       return `<div class="fci w" data-k="${c.k}"><div class="c"><span class="n">${c.k + 1}</span><span>${esc(c.text)}</span></div>
-        <div class="warn">${svg("alert")}<span>Не нашёл в резюме. Уберите из письма или подтвердите, если это правда.${inText(c) ? "" : " Фразы уже нет в тексте."}</span></div>
+        <div class="warn">${svg("alert")}<span>${c.note && /цитата не найдена/.test(c.note) ? "Модель сослалась на резюме, но цитаты там нет." : "Не нашёл в резюме."} Уберите из письма или подтвердите, если это правда.${inText(c) ? "" : " Фразы уже нет в тексте."}</span></div>
         ${q(c)}${ro ? "" : `<div class="acts"><button class="btn sm" data-rm="${c.k}">${svg("x")}Убрать из письма</button><button class="btn sm" data-ok="${c.k}">${svg("check")}Это правда</button></div>`}</div>`;
     }
     if (c.status === "removed") return `<div class="fci rm" data-k="${c.k}"><div class="c"><span class="n">${c.k + 1}</span><span>${esc(c.text)}</span></div><div class="ftag">убрано при проверке</div></div>`;
@@ -712,8 +761,9 @@ function factsCard(d) {
      ${ok.length ? `<div class="fc-g">Подтверждено резюме</div>${ok.map(item).join("")}` : ""}
      ${rm.length ? `<div class="fc-g">Убрано проверкой</div>${rm.map(item).join("")}` : ""}
      ${claims.length ? "" : `<div class="fc-none">В письме нет утверждений об опыте.</div>`}
+     ${Array.isArray(f.style) && f.style.length ? `<div class="fc-g">Стиль (проверил код)</div><div class="hintbox warn" style="margin:0 0 8px">${svg("alert")}<span>${f.style.map(esc).join("; ")}</span></div>` : ""}
     </div>
-    <div class="fc-foot"><span title="${esc(d.facts_file)}">${f.checked ? "Проверено " + dlong(f.checked) : "Результат проверки"}</span><span class="sp"></span>${runBtn("Проверить заново")}</div></div>`;
+    <div class="fc-foot"><span title="${esc(d.facts_file)}">${f.checked ? "Проверено " + dlong(f.checked) : "Результат проверки"}${f.by ? " · " + esc(f.by) : ""}</span><span class="sp"></span>${runBtn("Проверить заново")}</div></div>`;
 }
 function bindFacts() {
   const gen = S.sum.gen;
@@ -911,7 +961,8 @@ async function loadSettings() {
   let d;
   try { d = await api("/api/settings"); } catch (e) { return fail(e); }
   S.settings = d;
-  const me = d.me || {}, c = d.claude, mode = d.settings.ai_mode || "claude";
+  S.aiPresets = d.ai.presets;
+  const me = d.me || {}, c = d.claude, mode = d.gen.mode || "claude";
   const kb = n => n > 1024 ? Math.round(n / 1024) + " КБ" : n + " Б";
   const on = d.sources.filter(s => s.enabled).length;
   $("#setBody").innerHTML = `
@@ -925,17 +976,19 @@ async function loadSettings() {
      <div class="path">${svg("folder")}<span style="flex:1;word-break:break-all">${esc(d.root)}</span><button class="btn sm" data-copy="${esc(d.root)}">Скопировать путь</button></div>
      <div class="tree"><div>${svg("file")}<b>profile/</b> резюме и правила</div><div>${svg("file")}<b>inbox/</b> вакансии</div><div>${svg("file")}<b>letters/</b> письма</div><div>${svg("file")}<b>tracker.csv</b> отклики</div><div>${svg("file")}<b>digest/</b> оценки</div><div>${svg("file")}<b>state/</b> отметки и логи</div></div>
      <div class="pv"><div>${svg("shield")}<span>Сервера нет: интерфейс работает на 127.0.0.1 и читает файлы из этой папки.</span></div>
-       <div>${svg("shield")}<span>Наружу уходят только запросы к сайтам с вакансиями и, если включён Claude Code, тексты резюме и вакансий в Claude.</span></div>
+       <div>${svg("shield")}<span>Наружу уходят только запросы к сайтам с вакансиями и тексты для ИИ в выбранном режиме (что именно, написано в блоке «ИИ-помощник»).</span></div>
        <div>${svg("shield")}<span>Личные файлы перечислены в .gitignore и в общий репозиторий не попадают.</span></div>
        ${d.demo ? `<div>${svg("shield")}<span>Демо открыто во временной копии examples/demo: клики ничего не меняют в репозитории, копия удалится при выходе.</span></div>` : ""}</div>
    </div></div>
-   <div class="card" id="setAI"><div class="card-h"><h3>ИИ-помощник</h3></div><div class="card-b">
-     <div class="kv"><span class="k">Claude Code</span><span class="v" style="display:flex;align-items:center;gap:8px">${c.found ? `<span class="dot"></span>найден · ${esc(c.version || "версия не определилась")}` : `<span class="dot sus"></span>не найден`}</span><button class="btn sm ghost" id="aiCheck">${svg("refresh")}Проверить</button></div>
-     <div class="kv"><span class="k">Режим</span><span class="v"><div class="seg nowrap" id="aiMode"><button data-m="claude" class="${mode === "claude" ? "on" : ""}">Claude Code</button><button data-m="none" class="${mode === "none" ? "on" : ""}">Без ИИ</button><button disabled title="Появится позже">API-ключ<span class="soon">скоро</span></button></div></span></div>
-     <div class="kv"><span class="k">Что делает</span><span class="v">${mode === "none" ? "балл по совпадению слов, письма пишете сами" : "оценка, письма и проверка фактов по агентам из .claude/agents/"}</span></div>
-     ${c.found ? `<div class="kv"><span class="k">Путь</span><span class="v mono" style="word-break:break-all" title="${esc(c.path)}">${esc(c.where || c.path)}</span></div>` : ""}
-     ${d.gen.enabled ? `<div class="hintbox ok">${svg("check")}<span>Кнопки «Написать письмо», «Проверить» и «Оценить» запускают Claude Code в фоне. Ничего не отправляется.</span></div>` : `<div class="hintbox warn">${svg("alert")}<span>${esc(d.gen.reason)}</span></div>`}
-     ${c.found ? "" : `<div class="flabel" style="margin-top:12px">Установить Claude Code:</div>${codebox("npm install -g @anthropic-ai/claude-code")}<div class="hint">Потом запустите <code>claude</code> в терминале и войдите в аккаунт Claude. Нужна подписка Claude.</div>`}
+   <div class="card" id="setAI"><div class="card-h"><h3>ИИ-помощник</h3><div class="r"><span class="faint" style="font-size:12px">${esc(AI_LABEL[mode])}</span></div></div><div class="card-b">
+     <div class="kv"><span class="k">Режим</span><span class="v"><div class="seg wrap" id="aiMode">${["claude", "local", "api", "none"].map(m => `<button data-m="${m}" class="${mode === m ? "on" : ""}">${AI_LABEL[m]}</button>`).join("")}</div></span></div>
+     ${mode === "claude" ? `<div class="kv"><span class="k">Claude Code</span><span class="v" style="display:flex;align-items:center;gap:8px">${c.found ? `<span class="dot"></span>найден · ${esc(c.version || "версия не определилась")}` : `<span class="dot sus"></span>не найден`}</span><button class="btn sm ghost" id="aiCheck">${svg("refresh")}Проверить</button></div>
+     ${c.found ? `<div class="kv"><span class="k">Путь</span><span class="v mono" style="word-break:break-all" title="${esc(c.path)}">${esc(c.where || c.path)}</span></div>` : ""}` : ""}
+     <div class="kv"><span class="k">Что делает</span><span class="v">${mode === "none" ? "балл по совпадению слов, письма пишете сами" : mode === "claude" ? "оценка, письма и проверка фактов по агентам из .claude/agents/" : "оценка, письма и проверка фактов: запрос собирает программа по правилам агентов, ответ проверяет код"}</span></div>
+     ${mode === "local" || mode === "api" ? aiForm(mode, d.ai) : ""}
+     ${d.gen.enabled ? `<div class="hintbox ok">${svg("check")}<span>Кнопки «Написать письмо», «Проверить» и «Оценить» запускают ${esc(d.gen.engine)} в фоне. Ничего не отправляется работодателям.</span></div>` : `<div class="hintbox warn">${svg("alert")}<span>${esc(d.gen.reason)}</span></div>`}
+     ${mode === "claude" && !c.found ? `<div class="flabel" style="margin-top:12px">Установить Claude Code:</div>${codebox("npm install -g @anthropic-ai/claude-code")}<div class="hint">Потом запустите <code>claude</code> в терминале и войдите в аккаунт Claude. Нужна подписка Claude.</div>` : ""}
+     <div class="hintbox ${mode === "claude" || mode === "api" ? "warn" : ""} outnote">${svg("shield")}<span>${outNote(mode, d.ai)}</span></div>
    </div></div>
    <div class="card" id="setFetch"><div class="card-h"><h3>Как часто собирать</h3></div><div class="card-b">
      <div class="muted" style="font-size:13.5px;line-height:1.55">Сбор сам не запускается. Раз в день хватает: сайты не любят частые запросы, hh.ru и Kwork особенно. Новые вакансии обычно появляются утром.</div>
@@ -953,10 +1006,86 @@ async function loadSettings() {
       loadSettings();
     } catch (e) { fail(e); }
   });
-  $("#aiCheck").onclick = async () => { await api("/api/claude?refresh=1"); await loadSummary(); renderSide(); loadSettings(); toast("Проверили"); };
+  if ($("#aiCheck")) $("#aiCheck").onclick = async () => { await api("/api/claude?refresh=1"); await loadSummary(); renderSide(); loadSettings(); toast("Проверили"); };
   $$("#aiMode button[data-m]").forEach(b => b.onclick = async () => {
-    try { await api("/api/settings", {ai_mode: b.dataset.m}); await loadSummary(); renderSide(); loadSettings(); toast(b.dataset.m === "none" ? "Режим без ИИ: балл по словам" : "Режим Claude Code"); } catch (e) { fail(e); }
+    try { await api("/api/settings", {ai_mode: b.dataset.m}); await loadSummary(); renderSide(); loadSettings(); toast("Режим: " + AI_LABEL[b.dataset.m]); } catch (e) { fail(e); }
   });
+  if (mode === "local" || mode === "api") bindAiForm($("#setAI"), mode, async () => { await loadSummary(); renderSide(); await loadSettings(); });
+}
+
+/* ---------- своя нейросеть: форма подключения (настройки и онбординг) ---------- */
+const AID = {};  // черновики формы по режимам: {local: {preset, base_url, model}, api: {...}}
+function aiDraft(mode, ai) {
+  if (!AID[mode]) { const c = ai[mode]; AID[mode] = {preset: c.preset, base_url: c.base_url, model: c.model, dirty: false}; }
+  return AID[mode];
+}
+function outNote(mode, ai) {
+  if (mode === "claude") return "Наружу: резюме, правила, вакансии и письма уходят в Claude (Anthropic) целиком, вместе с именем и контактами. Агенты Claude Code сами читают файлы, поэтому маскирования в этом режиме нет.";
+  if (mode === "local") return "Наружу ничего не уходит: модель работает на этом компьютере, адрес только 127.0.0.1 или localhost.";
+  if (mode === "api") {
+    const label = ai && ai.api ? ai.api.label : "";
+    return `Провайдеру${label ? " (" + esc(label) + ")" : ""} уходят текст вакансии, ваши правила (rules.md) и резюме, при проверке фактов ещё и письмо. Перед отправкой телефоны, e-mail, Telegram, ссылки и имя из «Кто я» заменяются метками [телефон], [email], [telegram], [ссылка], [имя], а в готовое письмо подставляются обратно уже на этом компьютере. Остальной текст резюме (места работы, проекты, город) уходит как есть. Ключ лежит в state/secrets.json с правами 600 и отправляется только на указанный адрес.`;
+  }
+  return "Наружу ничего не уходит: балл считается по словам на этом компьютере.";
+}
+function aiForm(mode, ai) {
+  const f = aiDraft(mode, ai), p = ai.presets[f.preset] || {}, ks = ai[mode].key || {};
+  const sameKey = !f.dirty || f.base_url === ai[mode].base_url;
+  const presets = Object.entries(ai.presets).filter(([, v]) => v.modes.includes(mode));
+  const keyField = p.key === "no" ? "" : `<div class="field"><label>Ключ API${p.key === "optional" ? " (если сервер его просит)" : ""}</label>
+     <div class="airow"><input class="input mono" type="password" autocomplete="off" spellcheck="false" data-ai="key" placeholder="${esc(ks.saved && sameKey ? "ключ сохранён, " + ks.hint : "вставьте ключ")}">${ks.saved && sameKey ? `<button class="btn sm ghost" data-ai-clear title="Удалить ключ из state/secrets.json">${svg("x")}Удалить</button>` : ""}</div>
+     <div class="hint">Хранится в state/secrets.json (права 600), в браузер не возвращается. Привязан к адресу: на другой адрес не уйдёт.</div></div>`;
+  const help = f.preset === "ollama" ? `<div class="flabel" style="margin-top:12px">Если Ollama ещё нет (ничего не ставим сами, команды для терминала):</div>${codebox("brew install ollama")}${codebox("ollama pull qwen2.5:7b")}<div class="hint">Потом откройте приложение Ollama или выполните <code>ollama serve</code>. Промпт с резюме длинный: если ответы обрезаются, запускайте <code>OLLAMA_CONTEXT_LENGTH=16384 ollama serve</code>. Модель 7B работает и на ноутбуке, но пишет слабее облачных.</div>`
+    : f.preset === "lmstudio" ? `<div class="hint" style="margin-top:10px">В LM Studio загрузите модель и включите сервер (Developer, Start Server, порт 1234). Имя модели как в списке LM Studio.</div>`
+      : f.preset === "custom" ? `<div class="hint" style="margin-top:10px">Любой OpenAI-совместимый сервер: адрес до /v1, запросы идут на /chat/completions. ${mode === "local" ? "Только 127.0.0.1 или localhost." : "Только https:// (или http:// на 127.0.0.1)."}</div>` : "";
+  return `<div class="aiform" data-mode="${mode}">
+    <div class="field"><label>Провайдер</label><select class="input" data-ai="preset">${presets.map(([k, v]) => `<option value="${k}" ${k === f.preset ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></div>
+    <div class="field"><label>Адрес API</label><input class="input mono" data-ai="base_url" spellcheck="false" value="${esc(f.base_url)}" placeholder="${mode === "local" ? "http://127.0.0.1:11434/v1" : "https://…/v1"}"></div>
+    <div class="field"><label>Модель</label><input class="input mono" data-ai="model" spellcheck="false" value="${esc(f.model)}" placeholder="${esc(p.model || "имя модели")}"></div>
+    ${keyField}
+    <div class="airow"><button class="btn sm primary" data-ai-save>${svg("save")}Сохранить</button><button class="btn sm" data-ai-test>${svg("refresh")}Проверить подключение</button></div>
+    <div class="aires"></div>${help}</div>`;
+}
+function bindAiForm(box, mode, after) {
+  const form = $(".aiform", box);
+  if (!form) return;
+  const f = AID[mode], res = $(".aires", form);
+  const show = (cls, html) => { res.innerHTML = `<div class="hintbox ${cls}">${svg(cls === "ok" ? "check" : "alert")}<span>${html}</span></div>`; };
+  $$("[data-ai]", form).forEach(el => {
+    const k = el.dataset.ai;
+    if (k === "preset") el.onchange = () => {
+      const p = S.aiPresets[el.value] || {};
+      Object.assign(f, {preset: el.value, base_url: p.base_url || "", model: p.model || "", dirty: true});
+      after(true);
+    };
+    else if (k !== "key") el.oninput = () => { f[k] = el.value.trim(); f.dirty = true; };
+  });
+  const save = async (quiet, extra = {}) => {
+    const key = ($("[data-ai=key]", form) || {}).value || "";
+    const r = await api("/api/ai", {mode, preset: f.preset, base_url: f.base_url, model: f.model, key: key.trim(), activate: true, ...extra});
+    S.aiPresets = r.presets;
+    AID[mode] = null; aiDraft(mode, r);
+    if (!quiet) toast(key ? "Сохранили. Ключ записан в state/secrets.json" : "Сохранили настройки");
+    return r;
+  };
+  $("[data-ai-save]", form).onclick = async () => { try { await save(false); after(); } catch (e) { show("bad", esc(e.message)); } };
+  const clr = $("[data-ai-clear]", form);
+  if (clr) clr.onclick = async () => { try { await save(true, {key: "", clear_key: true}); toast("Ключ удалён"); after(); } catch (e) { fail(e); } };
+  $("[data-ai-test]", form).onclick = async e => {
+    const b = e.currentTarget;
+    b.disabled = true; b.innerHTML = `<span class="spin"></span>Проверяем…`;
+    try {
+      await save(true);
+      const r = await api("/api/ai/test", {mode});
+      await after();
+      const out = $(".aiform[data-mode=" + mode + "] .aires");
+      if (out) out.innerHTML = `<div class="hintbox ok">${svg("check")}<span>Подключение работает: ${esc(r.label)} · ${esc(r.model)} ответила за ${fmt(r.seconds)} с: «${esc(r.reply)}»</span></div>`;
+    } catch (err) {
+      await after();
+      const out = $(".aiform[data-mode=" + mode + "] .aires");
+      if (out) out.innerHTML = `<div class="hintbox bad">${svg("alert")}<span>${esc(err.message)}</span></div>`;
+    }
+  };
 }
 
 /* ================= ОНБОРДИНГ ================= */
@@ -1004,7 +1133,7 @@ function obStep1() {
    <div class="card"><div class="card-h"><h3>Загрузите резюме</h3></div><div class="card-b">
      <div class="drop" id="drop"><div class="ic">${svg("upload")}</div><h4>Перетащите файл сюда</h4><p>или выберите на компьютере</p>
        <div class="fmts"><span>PDF</span><span>DOCX</span><span>TXT</span><span>MD</span></div><button class="btn" id="pick">Выбрать файл</button>
-       <input type="file" id="file" accept=".pdf,.docx,.doc,.rtf,.odt,.txt,.md" hidden></div>
+       <input type="file" id="file" accept=".pdf,.docx,.txt,.md" hidden></div>
      ${f ? `<div class="filerow"><div class="fico">${esc((f.name.split(".").pop() || "").toUpperCase().slice(0, 4))}</div><div style="flex:1;min-width:0"><div class="t">${esc(f.name)}</div><div class="m">${Math.max(1, Math.round(f.size / 1024))} КБ · ${esc(f.how)}</div></div><div class="ok-ic">${svg("check")}</div></div>` : ""}
      <div class="or">или</div>
      <div class="alt" id="pasteT"><div class="ai">${svg("clip")}</div><div><b>Вставить текстом</b><span>Скопируйте резюме откуда угодно</span></div><i class="go-r">${svg(OB.showPaste ? "down" : "right")}</i></div>
@@ -1077,12 +1206,15 @@ function obStep3() {
       ${c.found ? `<div class="found"><span class="ok-ic">${svg("check")}</span><span><b>Найден</b> <span class="muted">· ${esc(c.version || "версия не определилась")}</span></span><a href="#" id="obCheck" style="margin-left:auto;font-size:12.5px">Проверить</a></div>`
         : `<div class="notfound">${svg("alert")}<span>Не найден на этом компьютере</span><a href="#" id="obCheck" style="margin-left:auto;font-size:12.5px">Проверить</a></div>`}
       <div><div class="flabel" style="margin-bottom:5px">${c.found ? "Если Claude Code перестанет находиться, установите заново:" : "Установите и войдите в аккаунт:"}</div>${codebox("npm install -g @anthropic-ai/claude-code")}<div class="hint">Потом в терминале: <code>claude</code>, вход в аккаунт Claude. Затем «Проверить».</div></div>
-      ${repo ? "" : `<div class="hintbox warn" style="margin-top:0">${svg("alert")}<span>Сейчас открыты данные не из корня репозитория (демо или --root): генерация выключена.</span></div>`}
+      ${repo ? "" : `<div class="hintbox warn" style="margin-top:0">${svg("alert")}<span>Сейчас открыты данные не из корня репозитория (демо или --root): Claude Code здесь не запустится. Подойдёт локальная модель или облачный API.</span></div>`}
     </div>
-    <div class="mode disabled" title="Появится позже"><div class="top"><div class="mi">${svg("key")}</div><span class="soon">скоро</span><span class="radio"></span></div>
-      <h4>Свой API-ключ</h4>
-      <p>Anthropic или OpenAI-совместимый сервис. Платите только за использование. Пока в разработке.</p>
-      <input class="input mono" placeholder="sk-ant-…" disabled>
+    <div class="mode ${mode === "local" ? "on" : ""}" data-mode="local"><div class="top"><div class="mi">${svg("db")}</div><span class="vd go">Бесплатно</span><span class="radio"></span></div>
+      <h4>Локальная модель</h4>
+      <p>Ollama или LM Studio на этом компьютере. Ничего не уходит в сеть. Модели 7-8B пишут слабее облачных, письма придётся править больше.</p>
+    </div>
+    <div class="mode ${mode === "api" ? "on" : ""}" data-mode="api"><div class="top"><div class="mi">${svg("key")}</div><span class="radio"></span></div>
+      <h4>Облачный API</h4>
+      <p>Свой ключ OpenAI, OpenRouter, DeepSeek, Anthropic или другого сервиса. Платите за использование. Контакты и имя перед отправкой заменяются метками.</p>
     </div>
     <div class="mode ${mode === "none" ? "on" : ""}" data-mode="none"><div class="top"><div class="mi">${svg("type")}</div><span class="radio"></span></div>
       <h4>Без ИИ</h4>
@@ -1090,15 +1222,17 @@ function obStep3() {
       <p style="font-size:12.5px">Бесплатно, ничего не уходит в сеть. ИИ можно подключить позже в настройках.</p>
     </div>
    </div>
+   ${mode === "local" || mode === "api" ? `<div class="card" id="obAI"><div class="card-h"><h3>Подключение: ${esc(AI_LABEL[mode])}</h3></div><div class="card-b">${aiForm(mode, OB.data.ai)}<div class="hintbox ${mode === "api" ? "warn" : ""}">${svg("shield")}<span>${outNote(mode, OB.data.ai)}</span></div>${OB.data.demo ? `<div class="hintbox warn">${svg("alert")}<span>Демо-режим: настройки подключения сохранятся только во временной копии и пропадут при выходе.</span></div>` : ""}</div></div>`
+     : mode === "claude" ? `<div class="hintbox warn" style="margin:0">${svg("shield")}<span>${outNote("claude")}</span></div>` : ""}
    <div class="card"><div class="card-h"><h3>Что даёт каждый режим</h3></div><div class="card-b" style="padding-top:8px">
-    <table class="cmp"><thead><tr><th></th><th class="${mode === "claude" ? "sel" : ""}">Claude Code</th><th>Свой ключ</th><th class="${mode === "none" ? "sel" : ""}">Без ИИ</th></tr></thead><tbody>
-     ${[["Оценка вакансий", "понимает смысл, а не слова", 3, "так же, зависит от модели", 3, "совпадение слов", 1],
-        ["Сопроводительные письма", "под вакансию, по вашим правилам", 3, "под вакансию", 3, "пишете сами", 0],
-        ["Проверка фактов", "каждое утверждение", 3, "каждое утверждение", 2, "только стиль", 0],
-        ["Сколько стоит", "входит в подписку", -1, "по использованию", -1, "бесплатно", -1],
-        ["Куда уходит резюме", "только в Claude", -1, "провайдеру ключа", -1, "никуда", -1]].map(r => {
+    <table class="cmp"><thead><tr><th></th>${["claude", "local", "api", "none"].map(m => `<th class="${mode === m ? "sel" : ""}">${AI_LABEL[m]}</th>`).join("")}</tr></thead><tbody>
+     ${[["Оценка вакансий", ["понимает смысл, а не слова", 3], ["зависит от модели, 7B грубее", 2], ["зависит от модели", 3], ["совпадение слов", 1]],
+        ["Сопроводительные письма", ["под вакансию, по вашим правилам", 3], ["черновик, править больше", 2], ["под вакансию", 3], ["пишете сами", 0]],
+        ["Проверка фактов", ["каждое утверждение", 3], ["цитаты сверяет код", 2], ["цитаты сверяет код", 2], ["только стиль", 0]],
+        ["Сколько стоит", ["входит в подписку", -1], ["бесплатно, нужен мощный компьютер", -1], ["по использованию", -1], ["бесплатно", -1]],
+        ["Куда уходит резюме", ["в Claude целиком", -1], ["никуда", -1], ["провайдеру, без контактов и имени", -1], ["никуда", -1]]].map(r => {
         const lv = n => n < 0 ? "" : `<span class="lvl">${[0, 1, 2].map(x => `<i class="${x < n ? "f" : ""}"></i>`).join("")}</span>`;
-        return `<tr><td>${r[0]}</td><td class="${mode === "claude" ? "sel" : ""}">${lv(r[2])}${r[1]}</td><td>${lv(r[4])}${r[3]}</td><td class="${mode === "none" ? "sel" : ""}">${lv(r[6])}${r[5]}</td></tr>`;
+        return `<tr><td>${r[0]}</td>${["claude", "local", "api", "none"].map((m, k) => `<td class="${mode === m ? "sel" : ""}">${lv(r[k + 1][1])}${r[k + 1][0]}</td>`).join("")}</tr>`;
       }).join("")}
     </tbody></table></div></div>
   </div>`;
@@ -1118,7 +1252,7 @@ function updatePreview() {
 }
 async function uploadFile(file) {
   if (!file) return;
-  if (file.size > 15 * 1024 * 1024) return toast("Файл больше 15 МБ", 4000);
+  if (file.size > 10 * 1024 * 1024) return toast("Файл больше 10 МБ", 4000);
   const data = await new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = bad; r.readAsDataURL(file); });
   try {
     const d = await api("/api/onboarding/extract", {name: file.name, data});
@@ -1175,6 +1309,10 @@ function bindOb() {
   }
   if (OB.step === 3) {
     $$("#obBody .mode[data-mode]").forEach(el => el.onclick = e => { if (e.target.closest("a,button,input")) return; OB.mode = el.dataset.mode; showOnb(3); });
+    if (OB.mode === "local" || OB.mode === "api") {
+      S.aiPresets = OB.data.ai.presets;
+      bindAiForm($("#obBody"), OB.mode, async () => { OB.data.ai = await api("/api/ai"); await loadSummary(); renderSide(); showOnb(3); });
+    }
     const chk = $("#obCheck");
     if (chk) chk.onclick = async e => { e.preventDefault(); OB.data.claude = await api("/api/claude?refresh=1"); await loadSummary(); renderSide(); showOnb(3); toast(OB.data.claude.found ? "Claude Code найден" : "Claude Code не найден"); };
   }
@@ -1208,7 +1346,12 @@ async function obNext() {
       await loadSummary(); renderSide();
       location.hash = "#onboarding-3";
     } else {
-      if (!OB.data.demo) await api("/api/settings", {ai_mode: OB.mode});
+      if (OB.mode === "local" || OB.mode === "api") {
+        // форма подключения: сохраняем то, что ввели, даже если «Сохранить» не нажимали
+        const f = AID[OB.mode], key = (($("#obBody [data-ai=key]") || {}).value || "").trim();
+        if (f && (f.dirty || key)) await api("/api/ai", {mode: OB.mode, preset: f.preset, base_url: f.base_url, model: f.model, key, activate: true});
+      }
+      if (!OB.data.demo || OB.mode === "local" || OB.mode === "api") await api("/api/settings", {ai_mode: OB.mode});
       sessionStorage.skipOnb = "1";
       await refreshAll();
       location.hash = "#feed";
@@ -1228,7 +1371,7 @@ async function runJob(body) {
     S.jobs = S.jobs.filter(x => x.id !== j.id).concat(j);
     renderJobs();
     pollJobs();
-    toast("Запустили Claude Code. Обычно это пара минут");
+    toast(`Запустили: ${engine()}. Обычно это пара минут`);
   } catch (e) { fail(e); }
 }
 async function pollJobs() {
@@ -1330,7 +1473,7 @@ function bindStatic() {
       // L открывает готовое письмо. Генерацию одной клавишей не запускаем: это минуты работы и расход подписки
       const i = S.order[idx];
       if (i.letters.length) location.hash = "#letter/" + i.letters[0];
-      else { const b = $('#vdetail [data-a="write"]'); if (b) { b.focus(); toast("Письма ещё нет. Enter запустит Claude Code, он напишет черновик", 4000); } }
+      else { const b = $('#vdetail [data-a="write"]'); if (b) { b.focus(); toast(`Письма ещё нет. Enter запустит ${engine()}, будет черновик`, 4000); } }
     }
   });
   window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
