@@ -1,0 +1,188 @@
+"""Сборщик свежих вакансий со всех источников из config.json (или config.example.json)
+
+Источники лежат в scripts/sources/, реестр в sources/__init__.py.
+Пишет новые вакансии в inbox/<дата>/ по одному md-файлу и index.json.
+Уже виденные хранит в state/seen.json. Ничего никуда не отправляет
+"""
+import argparse
+import datetime as dt
+import json
+import pathlib
+import re
+import sys
+import time
+
+# хелперы реэкспортируются для старых скриптов, которые берут их из fetch
+from common import PAUSE, get, ld_blocks, money, to_text  # noqa: F401
+from sources import DETAILS, SOURCES
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def too_old(published, max_days):
+    match = re.match(r"\d{4}-\d{2}-\d{2}", published or "")
+    if not match:
+        return False
+    posted = dt.date.fromisoformat(match.group(0))
+    return (dt.date.today() - posted).days > max_days
+
+
+def render(item, text):
+    head = [
+        f"# {item['title']}",
+        "",
+        f"- Тип: {item.get('kind', 'вакансия')}",
+        f"- Источник: {item['source']}",
+        f"- Ссылка: {item['url']}",
+        f"- Компания: {item.get('company') or 'не указана'}",
+        f"- Зарплата: {item.get('salary') or 'не указана'}",
+        f"- Город: {item.get('city') or '-'}",
+        f"- Формат: {item.get('formats') or '-'}",
+        f"- Опыт: {item.get('experience') or '-'}",
+        f"- Навыки: {item.get('skills') or '-'}",
+        f"- Опубликовано: {item.get('published') or '-'}",
+    ]
+    if item.get("letter_required"):
+        head.append("- Сопроводительное обязательно: да")
+    return "\n".join(head) + "\n\n## Текст вакансии\n\n" + (text or "(текст не получен)") + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true", help="не трогать seen.json и inbox")
+    parser.add_argument("--date", default=dt.date.today().isoformat(), help="в какую папку inbox/<дата>/ писать, по умолчанию сегодня")
+    parser.add_argument("--only", default="", help="через запятую: hh,persmarket,... (по умолчанию все)")
+    args = parser.parse_args()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
+        parser.error("--date в формате ГГГГ-ММ-ДД")
+
+    log = lambda msg: print(msg, file=sys.stderr)  # noqa: E731
+    # свой config.json лежит вне гита; пока его нет, работаем по примеру
+    cfg_path = ROOT / "config.json"
+    if not cfg_path.exists():
+        cfg_path = ROOT / "config.example.json"
+        log("config.json не найден, беру config.example.json (скопируйте его в config.json и настройте под себя)")
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    seen_path = ROOT / "state" / "seen.json"
+    seen = json.loads(seen_path.read_text(encoding="utf-8")) if seen_path.exists() else {}
+
+    # у секции могут быть свои include/exclude (у фриланс-заказов другие слова)
+    filters = {}
+
+    only = {k.strip() for k in args.only.split(",") if k.strip()}
+    known = {k for k, v in cfg.items() if isinstance(v, dict)} | {v.get("use") for v in cfg.values() if isinstance(v, dict)}
+    for name in sorted(only - known):
+        log(f"--only: секции {name} нет в конфиге (есть: {', '.join(sorted(k for k in known if k))})")
+    candidates = []
+    for key, section in cfg.items():
+        if not isinstance(section, dict) or section.get("enabled") is False:
+            continue
+        # секция может ссылаться на чужой сборщик: "telegram_freelance": {"use": "telegram", ...}
+        kind_of = section.get("use", key)
+        if kind_of not in SOURCES or (only and key not in only and kind_of not in only):
+            continue
+        fetch_source = SOURCES[kind_of][0]
+        section = {"days": cfg.get("days", 3), **section}
+        # filter_include/filter_exclude секции заменяют общие (у фриланс-бирж фильтр внутри сборщика)
+        filters[key] = (
+            re.compile(section.get("filter_include", cfg["include"]), re.I),
+            re.compile(section.get("filter_exclude", cfg["exclude"]), re.I),
+        )
+        try:
+            found = fetch_source(section, log)
+        except Exception as exc:
+            log(f"{key}: источник упал: {exc}")
+            continue
+        for item in found:
+            item["section"] = key
+            item["kind"] = section.get("kind", "вакансия")
+        candidates += found
+
+    fresh, skipped = [], {"seen": 0, "filter": 0}
+    for item in candidates:
+        key = f"{item['source']}:{item['id']}"
+        if key in seen:
+            skipped["seen"] += 1
+            continue
+        # у постов из Telegram заголовка нет, фильтруем по тексту, у сайтов по названию
+        probe = item.get("text", "") if item["source"].startswith("tg-") else item["title"]
+        include, exclude = filters[item["section"]]
+        if not include.search(probe) or exclude.search(item["title"]):
+            skipped["filter"] += 1
+            if not args.dry_run:
+                seen[key] = {"date": args.date, "status": "filtered", "title": item["title"]}
+            continue
+        fresh.append(item)
+
+    # лимит только на запросы деталей: посты Telegram и выдачи с полным текстом не считаются.
+    # Что не влезло, в seen не пишется и придёт в следующий прогон
+    budget = cfg.get("max_details", 80)
+    out_dir = ROOT / "inbox" / args.date
+    index = []
+    for item in fresh:
+        text = item.pop("text", "")
+        detail = DETAILS.get(item["source"])
+        # полный текст уже пришёл в выдаче (pers.market, wellfound): лишний запрос не нужен
+        if detail and not text:
+            if budget <= 0:
+                skipped["over_limit"] = skipped.get("over_limit", 0) + 1
+                continue
+            budget -= 1
+            try:
+                text = detail(item) or text
+            except Exception as exc:
+                log(f"{item['source']} {item['id']}: детали не получены: {exc}")
+            time.sleep(PAUSE)
+        if too_old(item.get("published", ""), cfg.get("max_age_days", 14)):
+            skipped["old"] = skipped.get("old", 0) + 1
+            if not args.dry_run:
+                seen[f"{item['source']}:{item['id']}"] = {
+                    "date": args.date,
+                    "status": "old",
+                    "title": item["title"],
+                }
+            continue
+        name = f"{item['source']}-{item['id']}.md"
+        item["file"] = f"inbox/{args.date}/{name}"
+        index.append(item)
+        if not args.dry_run:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / name).write_text(render(item, text), encoding="utf-8")
+            seen[f"{item['source']}:{item['id']}"] = {
+                "date": args.date,
+                "status": "new",
+                "title": item["title"],
+            }
+
+    if not args.dry_run:
+        if index:
+            # второй прогон за тот же день дописывает, а не затирает утренний список
+            index_path = out_dir / "index.json"
+            old = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else []
+            files = {item["file"] for item in index}
+            merged = [item for item in old if item.get("file") not in files] + index
+            index_path.write_text(
+                json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8"
+            )
+        seen_path.parent.mkdir(exist_ok=True)
+        seen_path.write_text(json.dumps(seen, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    by_source = {}
+    for item in index:
+        by_source[item["source"]] = by_source.get(item["source"], 0) + 1
+    print(
+        json.dumps(
+            {
+                "date": args.date,
+                "new": len(index),
+                "by_source": by_source,
+                "skipped": skipped,
+                "dir": f"inbox/{args.date}",
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

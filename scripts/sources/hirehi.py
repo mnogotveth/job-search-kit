@@ -1,0 +1,57 @@
+"""hirehi.ru: ItemList в ld+json на странице поиска, JobPosting на странице вакансии"""
+import html
+import json
+import re
+import time
+
+from common import PAUSE, get, ld_blocks, to_text
+
+
+def fetch_hirehi(cfg, log):
+    # подборки вида /remote-python-jobs: ?search= закрыт в robots.txt, ?page= открыт
+    items = {}
+    pages = int(cfg.get("pages", 1))
+    urls = [u + (f"?page={n}" if n > 1 else "") for u in cfg.get("urls", []) for n in range(1, pages + 1)]
+    for url in urls:
+        before = len(items)
+        try:
+            page = get(url)
+        except Exception as exc:
+            log(f"hirehi: ошибка {url}: {exc}")
+            continue
+        for block in ld_blocks(page):
+            if block.get("@type") != "ItemList":
+                continue
+            for el in block.get("itemListElement", []):
+                link = el.get("url", "")
+                m = re.search(r"-(\d+)$", link)
+                if not m:
+                    continue
+                items[m.group(1)] = {
+                    "source": "hirehi",
+                    "id": m.group(1),
+                    "title": html.unescape(el.get("name", "")),
+                    "company": "",
+                    "salary": "не указана",
+                    "city": "",
+                    "published": "",
+                    "url": link,
+                }
+        log(f"hirehi: +{len(items) - before} новых id с {url}")
+        time.sleep(PAUSE)
+    return list(items.values())
+
+
+def detail_hirehi(item):
+    for block in ld_blocks(get(item["url"])):
+        if block.get("@type") != "JobPosting":
+            continue
+        org = block.get("hiringOrganization") or {}
+        item["company"] = org.get("name", "") if isinstance(org, dict) else ""
+        item["published"] = block.get("datePosted", "")
+        item["formats"] = block.get("jobLocationType", "")
+        salary = block.get("baseSalary")
+        if salary:
+            item["salary"] = json.dumps(salary, ensure_ascii=False)[:200]
+        return to_text(block.get("description", ""))
+    return ""

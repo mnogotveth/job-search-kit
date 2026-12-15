@@ -1,0 +1,220 @@
+{
+ "days": 3,
+ "max_details": 150,
+ "max_age_days": 14,
+ "include": "python|django|fastapi|backend|back-end|бэкенд|бекенд|питон|bekend|piton|dzhango",
+ "exclude": "\\bqa\\b|тестиров|automation|автотест|аналитик|analyst|data scien|data engineer|ml engineer|преподава|наставник|ментор|teacher|tutor|1с|1c|devops|sre\\b|frontend|front-end|фронтенд|ios|android",
+ "hh": {
+  "queries": [
+   {
+    "text": "python",
+    "search_field": "name",
+    "schedule": "remote",
+    "order_by": "publication_time",
+    "search_period": "3",
+    "items_on_page": "50"
+   }
+  ]
+ },
+ "hirehi": {
+  "pages": 1,
+  "urls": [
+   "https://hirehi.ru/remote-python-jobs",
+   "https://hirehi.ru/remote-django-developer-jobs",
+   "https://hirehi.ru/remote-backend-jobs",
+   "https://hirehi.ru/vacancies/python"
+  ]
+ },
+ "habr": {
+  "days": 7,
+  "max_pages": 2,
+  "queries": [
+   {
+    "skills[]": "446",
+    "remote": "true"
+   },
+   {
+    "s[]": "2",
+    "q": "python"
+   }
+  ]
+ },
+ "getmatch": {
+  "days": 7,
+  "queries": [
+   {
+    "sp": "python"
+   }
+  ],
+  "limit": 100,
+  "skip_abroad_onsite": true
+ },
+ "persmarket": {
+  "queries": [
+   {
+    "tag": "Python"
+   },
+   {
+    "tag": "Backend"
+   }
+  ],
+  "pages": 1,
+  "per_page": 50
+ },
+ "workaem": {
+  "queries": [
+   {
+    "title_patterns": [
+     "python",
+     "django",
+     "fastapi",
+     "backend",
+     "back-end",
+     "бэкенд",
+     "бекенд",
+     "питон"
+    ],
+    "work_format": "remote",
+    "geo": "ru",
+    "posted": "3",
+    "sort": "newest"
+   }
+  ],
+  "max_pages": 3,
+  "skip_origins": [
+   "telegram",
+   "hh"
+  ]
+ },
+ "unjobs": {
+  "slices": [
+   "razrabotchik-udalenno",
+   "python-junior"
+  ],
+  "pages": 1
+ },
+ "geekjob": {
+  "title_re": "python|питон|django|fastapi|flask|backend|back-end|бэкенд|бекенд|бэк-энд|fullstack|full-stack|фулстек"
+ },
+ "jobtoo": {
+  "sitemap": "https://jobtoo.ru/sitemaps/vakansii-1.xml",
+  "slug_include": "python|django|dzhango|fastapi|backend|back-end|bekend|piton",
+  "days": 3,
+  "pages": [
+   "https://jobtoo.ru/vakansii/razrabotchik-udalenno"
+  ],
+  "page_include": "python|django|fastapi|backend|back-end|бэкенд|бекенд|питон"
+ },
+ "careerspace": {
+  "paths": [
+   "/jobs",
+   "/collection/remote",
+   "/collection/worlds_startups_rus_founders",
+   "/collection/junior"
+  ],
+  "title_re": "python|django|fastapi|backend|бэкенд|бекенд"
+ },
+ "wellfound": {
+  "roles": [
+   "python-developer"
+  ],
+  "pages": 14,
+  "max_age_days": 14,
+  "check_details": true
+ },
+ "telegram": {
+  "channels": [
+   "job_python",
+   "PersMarketJobs",
+   "pythonrabota",
+   "runello_rus_python",
+   "pythonpythonjobs",
+   "young_june",
+   "program_job"
+  ]
+ },
+ "kwork": {
+  "filter_include": ".",
+  "filter_exclude": "(?!)",
+  "kind": "заказ",
+  "days": 3,
+  "pause": 4,
+  "max_created_days": 30,
+  "trusted_categories": [
+   "41"
+  ],
+  "queries": [
+   {
+    "c": "41",
+    "prices-filters[]": "1"
+   },
+   {
+    "c": "41",
+    "prices-filters[]": "2"
+   },
+   {
+    "c": "41",
+    "prices-filters[]": [
+     "3",
+     "4"
+    ]
+   },
+   {
+    "c": "37"
+   }
+  ]
+ },
+ "flru": {
+  "filter_include": ".",
+  "filter_exclude": "(?!)",
+  "kind": "заказ",
+  "days": 3,
+  "max_pages": 2,
+  "kinds": [
+   "Заказ"
+  ],
+  "urls": [
+   "https://www.fl.ru/projects/category/programmirovanie/"
+  ],
+  "trusted_urls": [
+   "https://www.fl.ru/projects/category/programmirovanie/python/",
+   "https://www.fl.ru/projects/category/programmirovanie/razrabotka-chat-botov/",
+   "https://www.fl.ru/projects/category/programmirovanie/parsing-dannyih/"
+  ]
+ },
+ "freelanceru": {
+  "filter_include": ".",
+  "filter_exclude": "(?!)",
+  "kind": "заказ",
+  "days": 3,
+  "skip_premium": false,
+  "queries": [
+   {
+    "c[]": "4"
+   },
+   {
+    "c[]": "724"
+   },
+   {
+    "q": "python",
+    "filter": false
+   },
+   {
+    "q": "бот"
+   },
+   {
+    "q": "парсер",
+    "filter": false
+   }
+  ]
+ },
+ "telegram_freelance": {
+  "use": "telegram",
+  "kind": "заказ",
+  "channels": [
+   "freelance_feed"
+  ],
+  "filter_include": "python|питон|django|fastapi|flask|aiogram|бот|bot|парс|скрипт|автоматиз|\\bapi\\b|интеграц|mini ?app|бэкенд|backend",
+  "filter_exclude": "дизайн|smm|копирайт|рилс|логотип|1с|1c|битрикс|wordpress|tilda|тильд"
+ }
+}
