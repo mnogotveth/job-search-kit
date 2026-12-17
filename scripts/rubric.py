@@ -16,7 +16,8 @@
 С --md вставляет таблицу между маркерами <!-- rubric:table --> и <!-- /rubric:table -->
 и строки TOP в конце файла между <!-- rubric:top --> и <!-- /rubric:top -->, разборы агента
 и строки TOP, написанные агентом в старых файлах, не трогает. В TOP не попадают дубли
-и «уже откликался» (по полю flags).
+и «уже откликался» (по полю flags); если все копии вакансии помечены дублями друг друга,
+в TOP идёт лучшая из них.
 Печатает строки TOP: [...] и TOP_FREELANCE: [...] для оркестратора.
 Только стандартная библиотека, совместимо с Python 3.9.
 """
@@ -371,18 +372,70 @@ def _num(x, default=-1.0):
         return default
 
 
-def _skip_top(record):
-    """Дубль или компания, куда уже откликались: писем по ним не надо"""
+def _flag_list(record):
     flags = record.get("flags")
     flags = [flags] if isinstance(flags, str) else flags if isinstance(flags, list) else []
-    return any(str(f).strip().lower().replace("ё", "е").startswith(SKIP_TOP_FLAGS) for f in flags)
+    return [str(f).strip().lower().replace("ё", "е") for f in flags]
+
+
+def _skip_top(record):
+    """Дубль или компания, куда уже откликались: писем по ним не надо"""
+    return any(f.startswith(SKIP_TOP_FLAGS) for f in _flag_list(record))
+
+
+def _top_key(r):
+    return (-_num(r.get("score")), -_num(r.get("base"), _num(r.get("score"))), r["file"])
+
+
+def _dup_keepers(rows):
+    """Агент помечает «дубль <файл>» каждую копию одной вакансии. Если в группе дублей
+    (связанных такими пометками в этом же файле оценки) все копии помечены, без поправки
+    в TOP не попала бы ни одна. Возвращает файлы, которые пропускаем несмотря на пометку:
+    лучшую копию в таких группах. Только «дубль» без «уже откликался»."""
+    stems = {}
+    for r in rows:
+        stem = os.path.basename(r["file"])
+        stems.setdefault(stem[:-3] if stem.endswith(".md") else stem, []).append(r["file"])
+    parent = {r["file"]: r["file"] for r in rows}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    dup_only = set()
+    for r in rows:
+        fl = _flag_list(r)
+        dups = [f for f in fl if f.startswith("дубль")]
+        if not dups:
+            continue
+        if not any(f.startswith("уже откликался") for f in fl):
+            dup_only.add(r["file"])
+        for f in dups:
+            for stem, files in stems.items():
+                if re.search(r"(?<![\w-])" + re.escape(stem.lower()) + r"(?:\.md)?(?![\w-])", f[5:]):
+                    for other in files:
+                        if other != r["file"]:
+                            parent[find(other)] = find(r["file"])
+    groups = {}
+    for r in rows:
+        groups.setdefault(find(r["file"]), []).append(r)
+    keep = set()
+    for members in groups.values():
+        if len(members) > 1 and all(m["file"] in dup_only for m in members):
+            keep.add(min(members, key=_top_key)["file"])
+    return keep
 
 
 def top_lists(records):
     """TOP: до 8 лучших «откликаться» (по score, потом base), TOP_FREELANCE: до 5 лучших «брать».
     Вакансии берутся только с осями (рубрика), старые записи без осей, только если в файле
-    рубрики нет совсем. Дубли и «уже откликался» пропускаются"""
-    rows = [r for r in records if isinstance(r, dict) and isinstance(r.get("file"), str) and not _skip_top(r)]
+    рубрики нет совсем. Дубли и «уже откликался» пропускаются; если все копии одной вакансии
+    помечены дублями друг друга, берётся лучшая копия"""
+    rows = [r for r in records if isinstance(r, dict) and isinstance(r.get("file"), str)]
+    keep = _dup_keepers(rows)
+    rows = [r for r in rows if r["file"] in keep or not _skip_top(r)]
     if any(has_axes(r) for r in records):
         rows = [r for r in rows if has_axes(r) or str(r.get("verdict", "")).strip().lower() == FREELANCE_GOOD]
     key = lambda r: (-_num(r.get("score")), -_num(r.get("base"), _num(r.get("score"))))  # noqa: E731

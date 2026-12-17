@@ -344,6 +344,20 @@ class ApplyAndTop(unittest.TestCase):
             rubric.apply(r, W, T)
         self.assertEqual(rubric.top_lists(rows), (["a"], []))
 
+    def test_top_keeps_best_when_all_copies_flagged(self):
+        # агент помечает дублем каждую копию: одна лучшая всё равно идёт в TOP
+        rows = [dict(rec(8, 10, 10, None, 6), file="inbox/D/hh-1.md", flags=["дубль inbox/D/hirehi-2.md"]),
+                dict(rec(10, 10, 10, None, 8), file="inbox/D/hirehi-2.md", flags=["дубль hh-1, tg-x-3.md"]),
+                dict(rec(10, 10, 10, None, 8), file="inbox/D/tg-x-3.md", flags=["Дубль hh-1"]),
+                # уже откликались: пропуск остаётся, даже если вторая копия тоже дубль
+                dict(rec(10, 10, 10, None, 8), file="inbox/D/c-1.md", flags=["дубль c-2", "уже откликался"]),
+                dict(rec(10, 10, 10, None, 8), file="inbox/D/c-2.md", flags=["дубль c-1"]),
+                # дубль вакансии вне файла оценки: пропуск как раньше
+                dict(rec(10, 10, 10, None, 8), file="inbox/D/e-1.md", flags=["дубль hh-10"])]
+        for r in rows:
+            rubric.apply(r, W, T)
+        self.assertEqual(rubric.top_lists(rows), (["inbox/D/hirehi-2.md"], []))
+
     def test_top_mixed_day_ignores_old_records(self):
         # в день со старыми записями без осей TOP рубрики берёт только записи с осями и заказы «брать»
         rows = [{"file": "old", "verdict": "откликаться", "score": 9},
