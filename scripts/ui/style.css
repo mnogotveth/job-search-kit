@@ -881,3 +881,75 @@ details.fold>summary .sect-t{margin:0}
 .tline li svg{width:15px;height:15px;color:var(--muted);flex:none}
 .tline li b{margin-left:auto;font-weight:500;color:var(--muted);text-align:right}
 .tline li.hot,.tline li.hot b,.tline li.hot svg{color:var(--sus)}
+
+/* ---------- редактор источников, фильтры словами, шаблон письма ---------- */
+.srclist{display:flex;flex-direction:column}
+.src2{border-top:1px solid var(--line2)}
+.src2:first-child{border-top:0}
+.src2 .srch{border-top:0;cursor:pointer;padding:10px 8px;border-radius:9px;margin:0 -8px}
+.src2 .srch:hover{background:var(--hover)}
+.src2 .chev{display:inline-flex;color:var(--faint)}
+.src2 .chev svg{width:16px;height:16px}
+.src2.open{border-top-color:transparent;background:var(--sunk);border:1px solid var(--line2);border-radius:12px;margin:6px -8px;padding:0 8px}
+.src2.open .srch{margin:0 -8px}
+.src2.open .srch:hover{background:transparent}
+.src2.open + .src2{border-top-color:transparent}
+.src2.off .srch .nm,.src2.off .srch .lg{opacity:.55}
+.sedit{display:flex;flex-direction:column;gap:14px;padding:2px 2px 14px}
+.sedit .hintbox{margin-top:0}
+.sblk{display:flex;flex-direction:column;gap:8px}
+.sblk-t{font-size:12px;color:var(--muted);font-weight:600}
+details.sblk summary{cursor:pointer;list-style:none}
+details.sblk summary::-webkit-details-marker{display:none}
+details.sblk summary::before{content:"▸ ";color:var(--faint);font-size:11px}
+details.sblk[open] summary::before{content:"▾ "}
+.sfoot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.sedit .sfoot{margin-top:0}
+.sfoot .sp{flex:1}
+.input.area{display:block;width:100%;height:auto;min-height:44px;padding:8px 11px;line-height:1.5;resize:vertical}
+.input.area.mono{font-size:12.5px}
+#tplText{font-size:14px;line-height:1.6;min-height:300px}
+.qrow{display:flex;align-items:center;gap:6px;padding:6px 6px 6px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);font-size:13px}
+.qrow+.qrow{margin-top:-2px}
+.qform{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.qform .field .input{width:100%}
+.qform select.input,.sedit select.input{appearance:auto}
+.qform .grid2{gap:12px}
+.chk{display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+.chk input{width:15px;height:15px;accent-color:var(--acc)}
+.chip[data-fk]{cursor:pointer}
+.chip.whole{border-style:solid;box-shadow:inset 0 0 0 1px var(--acc-line)}
+.chip em{font-style:normal;font-size:10.5px;color:var(--faint);margin-left:2px}
+.chip.acc em{color:var(--acc-ink);opacity:.75}
+.chip a{color:inherit}
+.fblk{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-top:1px solid var(--line2)}
+.fblk:first-child{border-top:0;padding-top:0}
+.fblk .hint{margin-top:0}
+.fhead{display:flex;align-items:center;gap:8px}
+.fhead .sp{flex:1}
+.rxsw{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);cursor:pointer;user-select:none}
+.sw.sm{width:28px;height:16px}
+.sw.sm::after{width:12px;height:12px}
+.sw.sm.on::after{transform:translateX(12px)}
+.addsrc{display:flex;flex-direction:column;gap:12px;padding:14px;margin:0 0 14px;border:1px dashed var(--line-strong);border-radius:12px;background:var(--sunk)}
+.addsrc .hintbox{margin-top:0}
+.addsrc-h{display:flex;align-items:center;gap:8px}
+.addsrc-h b{font-weight:600;font-size:13.5px}
+.addsrc-h .sp{flex:1}
+.addsrc .field .input{width:100%}
+.addtypes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.addtype{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);cursor:pointer;text-align:left;color:var(--text)}
+.addtype:hover{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-soft)}
+.addtype .mi{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--acc-soft);color:var(--acc-ink);margin-bottom:4px}
+.addtype .mi svg{width:16px;height:16px}
+.addtype b{font-weight:600;font-size:13.5px}
+.addtype span:last-child{font-size:12px;color:var(--muted);line-height:1.4}
+.checkres>div{min-width:0}
+.exl{margin:6px 0 0;padding-left:18px}
+.exl li{margin:3px 0;overflow-wrap:anywhere}
+.exl li.nopass{opacity:.7}
+.hintbox .spin{flex:none;margin-top:2px}
+.tplnote{margin:10px 16px 0}
+.tplnote a{font-weight:550}
+@media (max-width:1180px){.addtypes{grid-template-columns:1fr 1fr}}
+@media (max-width:760px){.addtypes{grid-template-columns:1fr}.qform .grid2{grid-template-columns:1fr}}

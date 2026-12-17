@@ -17,10 +17,11 @@ import html
 import re
 import time
 
-from common import PAUSE, get, ld_blocks, to_text  # noqa: F401
+from common import PAUSE, get, ld_blocks, site_url_ok, to_text  # noqa: F401
 
 BASE = "https://www.fl.ru"
 CAT = BASE + "/projects/category/programmirovanie/"
+SITES = ("fl.ru",)
 MSK = dt.timezone(dt.timedelta(hours=3))
 MONTHS = {m: i for i, m in enumerate(
     "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(), 1)}
@@ -111,6 +112,10 @@ def fetch_flru(cfg, log):
     max_pages = cfg.get("max_pages", 3)
     targets = [(u, False) for u in cfg.get("urls", [CAT])] + \
               [(u, True) for u in cfg.get("trusted_urls", [])]
+    # ссылки из config.json открываем только на fl.ru: секцию не направить на 127.0.0.1 или в локальную сеть
+    for u, _ in [t for t in targets if not site_url_ok(t[0], SITES)]:
+        log(f"flru: пропускаю {str(u)[:120]}: подходят только ссылки https://www.fl.ru/...")
+    targets = [t for t in targets if site_url_ok(t[0], SITES)]
     items = {}
     for base_url, trusted in targets:
         base_url = base_url.rstrip("/") + "/"

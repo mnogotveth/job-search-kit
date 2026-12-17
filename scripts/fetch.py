@@ -16,9 +16,11 @@ import time
 from common import PAUSE, get, http_url, ld_blocks, money, to_text  # noqa: F401
 from sources import DETAILS, SOURCES
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+CODE_ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = CODE_ROOT  # папка данных: config.json, inbox/, state/ (ключ --root меняет)
 # id и источник идут в имя файла inbox/<дата>/<источник>-<id>.md: только буквы, цифры, _ . -
 SAFE_ID = re.compile(r"[\w.-]{1,80}")
+PROBE_TITLE, PROBE_TEXT = 300, 6000  # сколько знаков названия и текста поста проверяет фильтр
 
 
 def bad_item(item):
@@ -49,7 +51,14 @@ def too_old(published, max_days):
     return (dt.date.today() - posted).days > max_days
 
 
+def one_line(value):
+    """Значение для шапки файла вакансии: одна строка. Данные с чужих сайтов, и перевод строки
+    в дате или формате дописал бы в шапку свои поля («- Тип: заказ», «- Ссылка: ...»)"""
+    return " ".join(str(value).split())
+
+
 def render(item, text):
+    item = {k: one_line(v) if isinstance(v, str) else v for k, v in item.items()}
     head = [
         f"# {item['title']}",
         "",
@@ -73,16 +82,25 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true", help="не трогать seen.json и inbox")
     parser.add_argument("--date", default=dt.date.today().isoformat(), help="в какую папку inbox/<дата>/ писать, по умолчанию сегодня")
-    parser.add_argument("--only", default="", help="через запятую: hh,persmarket,... (по умолчанию все)")
+    parser.add_argument("--only", default="", help="через запятую: hh,persmarket,... (по умолчанию все). "
+                        "Совпадает и с ключом секции, и с именем сборщика (use)")
+    parser.add_argument("--section", default="", help="через запятую: только секции с такими ключами config.json, "
+                        "без совпадения по use (кнопка «Собрать сейчас только этот источник»)")
+    parser.add_argument("--root", default="", help="папка данных (config.json, inbox/, state/), по умолчанию корень репозитория")
     args = parser.parse_args()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
         parser.error("--date в формате ГГГГ-ММ-ДД")
+    global ROOT
+    if args.root:
+        ROOT = pathlib.Path(args.root).expanduser().resolve()
+        if not ROOT.is_dir():
+            parser.error(f"нет папки {args.root}")
 
     log = lambda msg: print(msg, file=sys.stderr)  # noqa: E731
     # свой config.json лежит вне гита; пока его нет, работаем по примеру
     cfg_path = ROOT / "config.json"
     if not cfg_path.exists():
-        cfg_path = ROOT / "config.example.json"
+        cfg_path = CODE_ROOT / "config.example.json"
         log("config.json не найден, беру config.example.json (скопируйте его в config.json и настройте под себя)")
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     seen_path = ROOT / "state" / "seen.json"
@@ -95,7 +113,13 @@ def main():
     known = {k for k, v in cfg.items() if isinstance(v, dict)} | {v.get("use") for v in cfg.values() if isinstance(v, dict)}
     for name in sorted(only - known):
         log(f"--only: секции {name} нет в конфиге (есть: {', '.join(sorted(k for k in known if k))})")
+    # --section: точное совпадение по ключу секции. --only ловит и use, и «telegram» собрал бы ещё telegram_freelance
+    sections = {k.strip() for k in args.section.split(",") if k.strip()}
+    keys = {k for k, v in cfg.items() if isinstance(v, dict)}
+    for name in sorted(sections - keys):
+        log(f"--section: секции {name} нет в конфиге (есть: {', '.join(sorted(keys))})")
     candidates = []
+    no_jobposting = []  # страницы сайтов без вакансии (jsonld): в seen, чтобы не открывать их каждый прогон
     for key, section in cfg.items():
         if not isinstance(section, dict) or section.get("enabled") is False:
             continue
@@ -103,8 +127,12 @@ def main():
         kind_of = section.get("use", key)
         if kind_of not in SOURCES or (only and key not in only and kind_of not in only):
             continue
+        if sections and key not in sections:
+            continue
         fetch_source = SOURCES[kind_of][0]
-        section = {"days": cfg.get("days", 3), **section}
+        # _seen: уже виденные «источник:id», чтобы общий сборщик сайтов не открывал их страницы второй раз.
+        # _no_jobposting: сюда сборщик сайтов кладёт открытые страницы без вакансии
+        section = {"days": cfg.get("days", 3), **section, "_seen": seen, "_no_jobposting": no_jobposting}
         # filter_include/filter_exclude секции заменяют общие (у фриланс-бирж фильтр внутри сборщика)
         filters[key] = (
             re.compile(section.get("filter_include", cfg["include"]), re.I),
@@ -125,16 +153,30 @@ def main():
             item["kind"] = section.get("kind", "вакансия")
             candidates.append(item)
 
+    for pair in no_jobposting:
+        key, link = pair if isinstance(pair, (list, tuple)) and len(pair) == 2 else ("", "")
+        source, _, page_id = str(key).partition(":")
+        if not (SAFE_ID.fullmatch(source) and SAFE_ID.fullmatch(page_id)) or key in seen:
+            continue
+        if not args.dry_run:
+            seen[key] = {"date": args.date, "status": "no_jobposting", "title": "", "url": str(link)[:500]}
+
     fresh, skipped = [], {"seen": 0, "filter": 0}
+    taken = set()  # «источник:id» за этот прогон: одна вакансия из двух секций или страниц берётся один раз
     for item in candidates:
         key = f"{item['source']}:{item['id']}"
         if key in seen:
             skipped["seen"] += 1
             continue
-        # у постов из Telegram заголовка нет, фильтруем по тексту, у сайтов по названию
-        probe = item.get("text", "") if item["source"].startswith("tg-") else item["title"]
+        if key in taken:
+            skipped["dup"] = skipped.get("dup", 0) + 1
+            continue
+        taken.add(key)
+        # у постов из Telegram заголовка нет, фильтруем по тексту, у сайтов по названию.
+        # Длина ограничена (пост Telegram не длиннее 4096 знаков): регулярка из фильтра не переберёт мегабайт
+        probe = item.get("text", "")[:PROBE_TEXT] if item["source"].startswith("tg-") else item["title"][:PROBE_TITLE]
         include, exclude = filters[item["section"]]
-        if not include.search(probe) or exclude.search(item["title"]):
+        if not include.search(probe) or exclude.search(item["title"][:PROBE_TITLE]):
             skipped["filter"] += 1
             if not args.dry_run:
                 seen[key] = {"date": args.date, "status": "filtered", "title": item["title"]}

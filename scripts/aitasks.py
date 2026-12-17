@@ -618,12 +618,19 @@ def norm(text):
     return " ".join(text.split()).strip(" .;:,")
 
 
+# файлы в profile/, которые не источник фактов: шаблон письма состоит из заготовок,
+# и если искать цитаты в нём, письмо по шаблону «подтверждало» бы само себя
+NOT_FACT_FILES = {"letter-template.md"}
+
+
 def profile_corpus(root):
-    """Файлы профиля для поиска цитат: (путь от корня, текст). Копии .bak не берём"""
+    """Файлы профиля для поиска цитат: (путь от корня, текст). Копии .bak и шаблон письма не берём"""
     out = []
     profile = pathlib.Path(root) / "profile"
     if profile.is_dir():
         for p in sorted(profile.iterdir()):
+            if p.name.lower() in NOT_FACT_FILES:
+                continue
             if p.is_file() and p.suffix in (".md", ".txt") and ".bak-" not in p.name and not p.name.startswith("."):
                 out.append((f"profile/{p.name}", read(p)))
     return out

@@ -4,14 +4,23 @@ import json
 import re
 import time
 
-from common import PAUSE, get, http_url, ld_blocks, to_text
+from common import PAUSE, get, http_url, ld_blocks, site_url_ok, to_text
+
+# ссылки из config.json открываем только на этом сайте: секцию не направить на 127.0.0.1 или в локальную сеть
+SITES = ("hirehi.ru",)
 
 
 def fetch_hirehi(cfg, log):
     # подборки вида /remote-python-jobs: ?search= закрыт в robots.txt, ?page= открыт
     items = {}
     pages = int(cfg.get("pages", 1))
-    urls = [u + (f"?page={n}" if n > 1 else "") for u in cfg.get("urls", []) for n in range(1, pages + 1)]
+    own = []
+    for u in cfg.get("urls", []):
+        if site_url_ok(u, SITES):
+            own.append(u)
+        else:
+            log(f"hirehi: пропускаю {str(u)[:120]}: подходят только ссылки https://hirehi.ru/...")
+    urls = [u + (f"?page={n}" if n > 1 else "") for u in own for n in range(1, pages + 1)]
     for url in urls:
         before = len(items)
         try:

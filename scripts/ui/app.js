@@ -105,7 +105,8 @@ const SRC_NAME = {hh: "hh.ru", habr: "Хабр Карьера", getmatch: "getma
   kwork: "Kwork", flru: "FL.ru", freelanceru: "Freelance.ru", wellfound: "Wellfound", careerspace: "Careerspace", persmarket: "PersMarket",
   workaem: "workaem", unjobs: "unjobs", jobtoo: "jobtoo", telegram_freelance: "Telegram"};
 const SRC_ON = {habr: "Хабр Карьере"};
-const srcLabel = key => SRC_NAME[key] || key || "";
+// свои сайты и ленты: источник «site-example.com» показываем как «example.com»
+const srcLabel = key => SRC_NAME[key] || (/^(site|rss)-/.test(key || "") ? key.slice(key.indexOf("-") + 1) : key) || "";
 const srcOn = key => SRC_ON[key] || SRC_NAME[key] || key || "сайте";
 const NOT_APPLIED = ["", "к отклику", "письмо готово", "не интересно"];
 const vacApplied = i => !!i.status && !NOT_APPLIED.includes(i.status);
@@ -189,6 +190,7 @@ function route() {
   else if (h.startsWith("letter/")) { scr = "letter"; arg = h.slice(7); }
   else if (h.startsWith("feed/")) { scr = "feed"; arg = h.slice(5); }
   else if (h.startsWith("tracker/")) { scr = "tracker"; arg = h.slice(8); }
+  else if (h.startsWith("settings/")) { scr = "settings"; arg = h.slice(9); }
   else if (["feed", "letters", "tracker", "settings"].includes(h)) scr = h;
   if (S.screen === "letter" && S.dirty && !(scr === "letter" && arg === (S.letter || {}).path)) {
     if (!confirm("Письмо изменено и не сохранено. Уйти без сохранения?")) {
@@ -207,7 +209,7 @@ function route() {
   else if (scr === "letters") renderLetters();
   else if (scr === "letter") openLetter(arg);
   else if (scr === "tracker") { renderTracker(); if (arg) openApp(arg); }
-  else if (scr === "settings") loadSettings();
+  else if (scr === "settings") loadSettings(arg);
   else if (scr === "onboarding") showOnb(+arg);
 }
 
@@ -404,6 +406,7 @@ function renderDetail(i, d, keepScroll) {
   const ljob = jobFor("letter", i.file), sjob = jobFor("score", i.file);
   const letterBtn = i.letters.length ? `<a class="btn primary" href="#letter/${encodeURIComponent(i.letters[0])}">${svg("pen")}Открыть письмо</a>`
     : ljob ? `<button class="btn primary" disabled><span class="spin"></span>Пишем письмо…</button>`
+      : gen.mode === "none" ? `<button class="btn primary" data-a="tpl" title="Письмо из шаблона profile/letter-template.md и вашего профиля, без ИИ">${svg("pen")}Черновик по шаблону</button>`
       : `<button class="btn primary" data-a="write" title="${esc(gen.enabled ? engine() + " напишет черновик по правилам letter-writer" : gen.reason)}">${svg("pen")}Написать письмо</button>`;
   const statusSel = `<select class="input" data-a="status" style="height:34px"><option value="">${i.in_tracker ? "без статуса" : "статус: нет"}</option>${S.statuses.map(s => `<option ${s === i.status ? "selected" : ""}>${esc(s)}</option>`).join("")}${i.status && !S.statuses.includes(i.status) ? `<option selected>${esc(i.status)}</option>` : ""}</select>`;
   const metas = [
@@ -500,7 +503,8 @@ async function itemAction(i, a) {
       if (!S.sum.gen.enabled) { genHint(S.sum.gen.reason); return toast(S.sum.gen.reason, 5000); }
       await runJob(a === "write" ? {action: "letter", file: i.file} : {action: "score", file: i.file});
       if (S.detail) renderDetail(i, S.detail, true);
-    } else if (a === "track") await setItemStatus(i, {status: "к отклику"});
+    } else if (a === "tpl") await tplLetter(i.file);
+    else if (a === "track") await setItemStatus(i, {status: "к отклику"});
     else if (a === "applied") await setItemStatus(i, {status: "откликнулся"});
     else if (a === "hide" || a === "star") {
       const key = a === "hide" ? "hidden" : "starred";
@@ -640,10 +644,14 @@ function renderLetter() {
   const vs = d.variants, k = Math.max(0, vs.findIndex(v => v.path === d.path));
   const seg = vs.length > 1 ? `<div class="seg" id="varSeg">${vs.map(v => `<button data-p="${esc(v.path)}" class="${v.path === d.path ? "on" : ""}">${esc(v.label)}</button>`).join("")}</div>` : `<span class="muted" style="font-size:13px">${esc(vs[0].label)}</span>`;
   const ljob = a.file && jobFor("letter", a.file);
-  const regen = a.file ? (ljob ? `<button class="btn sm" disabled><span class="spin"></span>Пишем…</button>` : `<button class="btn sm" id="regen" title="${esc(gen.enabled ? engine() + " напишет новый вариант, этот останется" : gen.reason)}">${svg("refresh")}Новый вариант</button>`) : "";
+  const tplMode = gen.mode === "none";
+  const regen = a.file ? (ljob ? `<button class="btn sm" disabled><span class="spin"></span>Пишем…</button>`
+    : tplMode ? `<button class="btn sm" id="regen" title="Ещё один черновик из шаблона, этот останется">${svg("refresh")}Ещё вариант по шаблону</button>`
+      : `<button class="btn sm" id="regen" title="${esc(gen.enabled ? engine() + " напишет новый вариант, этот останется" : gen.reason)}">${svg("refresh")}Новый вариант</button>`) : "";
   const applied = isApplied(a);
   $("#letterBody").innerHTML = `<div class="lcol"><div class="card">
      <div class="ltool">${seg}<span class="sp"></span>${regen}</div>
+     ${tplNote(d)}
      <div class="ed" id="ed"><div class="bd" id="bd"></div><textarea id="ta" spellcheck="false" ${d.editable ? "" : "readonly"}></textarea></div>
      <div class="lcheck" id="lcheck"></div>
      <div class="lfoot">
@@ -669,7 +677,11 @@ function renderLetter() {
   $("#saveB").onclick = saveLetter;
   $("#copyB").onclick = async () => { toast(await copyText(S.text) ? "Письмо скопировано" : "Не удалось скопировать"); };
   if ($("#sentB")) $("#sentB").onclick = markSent;
-  if ($("#regen")) $("#regen").onclick = () => { if (!gen.enabled) return toast(gen.reason, 5000); runJob({action: "letter", file: a.file}).then(renderLetter); };
+  if ($("#regen")) $("#regen").onclick = () => {
+    if (tplMode) return tplLetter(a.file).catch(fail);
+    if (!gen.enabled) return toast(gen.reason, 5000);
+    runJob({action: "letter", file: a.file}).then(renderLetter);
+  };
   $$("#varSeg button").forEach(b => b.onclick = () => { location.hash = "#letter/" + b.dataset.p; });
   if ($("#vPrev")) $("#vPrev").onclick = () => { location.hash = "#letter/" + vs[(k - 1 + vs.length) % vs.length].path; };
   if ($("#vNext")) $("#vNext").onclick = () => { location.hash = "#letter/" + vs[(k + 1) % vs.length].path; };
@@ -1060,9 +1072,9 @@ function bindAppPanel(a, p) {
 }
 
 /* ================= НАСТРОЙКИ ================= */
-async function loadSettings() {
+async function loadSettings(focus) {
   let d;
-  try { d = await api("/api/settings"); } catch (e) { return fail(e); }
+  try { [d, SE.d, SE.tpl] = await Promise.all([api("/api/settings"), api("/api/sources"), api("/api/letter-template")]); } catch (e) { return fail(e); }
   S.settings = d;
   S.aiPresets = d.ai.presets;
   const me = d.me || {}, c = d.claude, mode = d.gen.mode || "claude";
@@ -1087,7 +1099,7 @@ async function loadSettings() {
      <div class="kv"><span class="k">Режим</span><span class="v"><div class="seg wrap" id="aiMode">${["claude", "local", "api", "none"].map(m => `<button data-m="${m}" class="${mode === m ? "on" : ""}">${AI_LABEL[m]}</button>`).join("")}</div></span></div>
      ${mode === "claude" ? `<div class="kv"><span class="k">Claude Code</span><span class="v" style="display:flex;align-items:center;gap:8px">${c.found ? `<span class="dot"></span>найден · ${esc(c.version || "версия не определилась")}` : `<span class="dot sus"></span>не найден`}</span><button class="btn sm ghost" id="aiCheck">${svg("refresh")}Проверить</button></div>
      ${c.found ? `<div class="kv"><span class="k">Путь</span><span class="v mono" style="word-break:break-all" title="${esc(c.path)}">${esc(c.where || c.path)}</span></div>` : ""}` : ""}
-     <div class="kv"><span class="k">Что делает</span><span class="v">${mode === "none" ? "балл по совпадению слов, письма пишете сами" : mode === "claude" ? "оценка, письма и проверка фактов по агентам из .claude/agents/" : "оценка, письма и проверка фактов: запрос собирает программа по правилам агентов, ответ проверяет код"}</span></div>
+     <div class="kv"><span class="k">Что делает</span><span class="v">${mode === "none" ? "балл по совпадению слов, черновик письма по шаблону" : mode === "claude" ? "оценка, письма и проверка фактов по агентам из .claude/agents/" : "оценка, письма и проверка фактов: запрос собирает программа по правилам агентов, ответ проверяет код"}</span></div>
      ${mode === "local" || mode === "api" ? aiForm(mode, d.ai) : ""}
      ${d.gen.enabled ? `<div class="hintbox ok">${svg("check")}<span>Кнопки «Написать письмо», «Проверить» и «Оценить» запускают ${esc(d.gen.engine)} в фоне. Ничего не отправляется работодателям.</span></div>` : `<div class="hintbox warn">${svg("alert")}<span>${esc(d.gen.reason)}</span></div>`}
      ${mode === "claude" && !c.found ? `<div class="flabel" style="margin-top:12px">Установить Claude Code:</div>${codebox("npm install -g @anthropic-ai/claude-code")}<div class="hint">Потом запустите <code>claude</code> в терминале и войдите в аккаунт Claude. Нужна подписка Claude.</div>` : ""}
@@ -1099,21 +1111,589 @@ async function loadSettings() {
      <div class="flabel" style="margin-top:14px">Каждый день в 9:00 через cron (<code>crontab -e</code>, добавить строку):</div>${codebox(`0 9 * * * ${d.fetch_cmd} >> state/fetch.log 2>&1`)}
      <div class="hint">На macOS можно и через launchd (файл в ~/Library/LaunchAgents с StartCalendarInterval), но cron проще. Оценку и письма после сбора запускает Claude Code: откройте папку проекта и напишите «прогони вакансии».${d.repo_root ? "" : " Сейчас открыта папка данных не из корня репозитория: команда выше собирает в корень."}</div>
    </div></div>
-   <div class="card wide" id="setSources"><div class="card-h"><h3>Источники</h3><div class="r"><span class="faint" style="font-size:12px">${on} из ${d.sources.length} включены</span></div></div><div class="card-b"><div class="srcgrid">${d.sources.map(s => `<div class="src ${s.enabled ? "" : "off"}"><div class="lg">${esc(s.logo)}</div><div class="nm"><b>${esc(s.label)}</b><span>${esc(s.note)}${s.kind === "заказ" ? " · заказы" : ""}${s.new ? ` · ${s.new} в последнем сборе` : ""}</span></div><span class="sw ${s.enabled ? "on" : ""}" data-src="${esc(s.key)}" title="Включить или выключить в ${esc(d.file === "config.json" ? "config.json" : "config.json (создадим из примера)")}"></span></div>`).join("")}</div>
-     <div class="hint">${d.file === "config.json" ? "Переключатели пишут поле enabled в config.json." : "config.json пока нет, сборщик работает по config.example.json. Первый переключатель создаст config.json из примера."} Запросы и фильтры: <a href="#onboarding-2">шаг «Что ищем»</a> или вручную в config.json.</div>
-   </div></div>`;
-  $$("#setBody .sw[data-src]").forEach(sw => sw.onclick = async () => {
-    try {
-      const r = await api("/api/source", {key: sw.dataset.src, enabled: !sw.classList.contains("on")});
-      toast(r.created ? "Создали config.json из примера и записали" : r.backup ? `Записали в config.json. Копия до правки: ${r.backup}` : "Записали в config.json", r.backup ? 5000 : 2600);
-      loadSettings();
-    } catch (e) { fail(e); }
-  });
+   <div class="card wide" id="setFilters"><div class="card-h"><h3>Фильтры поиска</h3><div class="r"><span class="faint" style="font-size:12px">общие для всех источников</span></div></div><div class="card-b" id="filtBox"></div></div>
+   <div class="card wide" id="setSources"><div class="card-h"><h3>Источники</h3><div class="r"><span class="faint" style="font-size:12px" id="srcCount"></span><button class="btn sm primary" data-addopen>${svg("plus")}Добавить источник</button></div></div><div class="card-b" id="srcBox"></div></div>
+   ${tplCard(SE.tpl)}`;
+  renderFilters();
+  renderSources();
   if ($("#aiCheck")) $("#aiCheck").onclick = async () => { await api("/api/claude?refresh=1"); await loadSummary(); renderSide(); loadSettings(); toast("Проверили"); };
   $$("#aiMode button[data-m]").forEach(b => b.onclick = async () => {
     try { await api("/api/settings", {ai_mode: b.dataset.m}); await loadSummary(); renderSide(); loadSettings(); toast("Режим: " + AI_LABEL[b.dataset.m]); } catch (e) { fail(e); }
   });
   if (mode === "local" || mode === "api") bindAiForm($("#setAI"), mode, async () => { await loadSummary(); renderSide(); await loadSettings(); });
+  if (focus) {
+    const el = document.getElementById(focus);
+    if (el) { el.scrollIntoView({block: "start"}); $$("#snav a").forEach(x => x.classList.toggle("on", x.dataset.to === focus)); }
+  }
+}
+
+/* ---------- источники: редактор секций config.json ---------- */
+const SE = {d: null, tpl: null, open: new Set(), drafts: {}, extra: {}, filt: {}, checks: {}, saved: {}, err: {}, hhForm: {}, tgIn: {}, add: null};
+const clone = o => JSON.parse(JSON.stringify(o ?? null));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const HH_PERIODS = [["", "за всё время"], ["1", "за сутки"], ["3", "за 3 дня"], ["7", "за неделю"], ["30", "за месяц"]];
+const HH_OWN = ["text", "search_field", "area", "schedule", "search_period"];
+const LIST_LABEL = {urls: "Ссылки на подборки, по одной в строке", pages: "Страницы со списками, по одной в строке",
+  paths: "Пути на сайте, по одному в строке (начинаются с /)", slices: "Разделы сайта, по одному в строке", roles: "Роли как в адресе сайта, по одной в строке"};
+const LIST_HINT = {hirehi: "Подборки берите с hirehi.ru: откройте нужную и скопируйте адрес.", jobtoo: "Страницы-подборки jobtoo.ru, например по городу.",
+  careerspace: "Подборки careerspace.app: /jobs, /collection/remote и т.п.", unjobs: "Часть адреса раздела на unjobs, например python-junior.",
+  wellfound: "Роль из адреса wellfound.com/role/<роль>, например python-developer."};
+const FREELANCE_NOTE = {kwork: "Kwork: фриланс-заказы по программированию", flru: "FL.ru: фриланс-заказы", freelanceru: "Freelance.ru: фриланс-заказы"};
+const PH_HINT = {"имя": "имя из «Кто я» в profile/rules.md", "роль": "роль из «Кто я»", "стаж": "стаж из «Кто я», например «около 3 лет»",
+  "должность": "название вакансии", "компания": "компания из вакансии", "совпало": "навыки из вакансии, которые есть в профиле",
+  "факты": "2-3 строки-пункта из резюме с этими навыками, дословно (лучше отдельной строкой)", "контакты": "контакты из «Контакты и подпись»",
+  "подпись": "подпись из «Контакты и подпись»"};
+const LAT_CYR = {c: "с", a: "а", e: "е", o: "о", p: "р", x: "х", y: "у"};
+const toCyr = w => w.replace(/[caeopxy]/g, c => LAT_CYR[c]);
+
+const secByKey = k => (SE.d.sections || []).find(s => s.key === k);
+function draft(k) { if (!SE.drafts[k]) SE.drafts[k] = clone(secByKey(k).section); return SE.drafts[k]; }
+function applySources(r) {
+  SE.d = {...SE.d, ...Object.fromEntries(["file", "latest", "sections", "filters", "globals", "hh_areas", "demo", "fetch"].filter(k => k in r).map(k => [k, r[k]]))};
+}
+/* регулярка в слова: так же, как srcedit.regex_words на сервере */
+function regexWords(rx) {
+  rx = String(rx ?? "");
+  if (rx === "" || rx === "(?!)") return [];
+  const out = [];
+  for (const part of rx.split("|")) {
+    const toks = part.match(/\\b|\\[^A-Za-z0-9]|\\[\s\S]|[.^$*+?{}[\]()|\\]|[^\\.^$*+?{}[\]()|]/g) || [];
+    if (toks.join("") !== part) return null;
+    const st = toks[0] === "\\b", en = toks.length > (st ? 1 : 0) && toks[toks.length - 1] === "\\b";
+    let t = "";
+    for (const k of toks.slice(st ? 1 : 0, toks.length - (en ? 1 : 0))) {
+      if (k === "\\b" || (k.length === 1 && ".^$*+?{}[]()|\\".includes(k))) return null;
+      if (k[0] === "\\") { if (/^\\[A-Za-z0-9]$/.test(k)) return null; t += k.slice(1); } else t += k;
+    }
+    if (!t.trim() || t !== t.trim()) return null;
+    out.push({t, s: st, e: en});
+  }
+  return out;
+}
+const wordsRegex = (ws, empty) => ws.map(w => (w.s ? "\\b" : "") + w.t.replace(/[()[\]{}?*+|^$\\.&~#]/g, "\\$&") + (w.e ? "\\b" : "")).join("|") || empty;
+
+/* фильтры словами: общий (id "g") и свои у секции (id "s:<ключ>") */
+const fpart = v => ({mode: v.words ? "words" : "regex", words: clone(v.words) || [], regex: v.regex, can: !!v.words});
+function fstate(id, fv) {
+  if (!SE.filt[id]) SE.filt[id] = {orig: clone(fv), inc: fpart(fv.include), exc: fpart(fv.exclude), res: null, err: ""};
+  return SE.filt[id];
+}
+const fvalue = p => p.mode === "words" ? {words: p.words} : p.regex;
+const partChanged = (p, o) => p.mode === "words" ? !(o.words && same(p.words, o.words)) : p.regex !== o.regex;
+const filtDirty = id => { const st = SE.filt[id]; return !!st && (partChanged(st.inc, st.orig.include) || partChanged(st.exc, st.orig.exclude)); };
+function wordChip(w, k, acc, all) {
+  const mark = w.s && w.e ? "целиком" : w.s ? "начало слова" : w.e ? "конец слова" : "";
+  const lat = /[caeopxy]/.test(w.t) && all.some(x => x !== w && x.t === toCyr(w.t)) ? " (лат.)" : "";
+  const tip = mark ? "Ищется только как отдельное слово. Нажмите, чтобы искать и внутри других слов" : "Ищется и как часть слова. Нажмите, чтобы искать только целое слово";
+  return `<span class="chip ${acc ? "acc" : ""} ${mark ? "whole" : ""}" data-fk="${k}" title="${tip}">${esc(w.t)}${lat}${mark ? `<em>${mark}</em>` : ""}<span class="x" data-fx="${k}" title="Убрать">${svg("x")}</span></span>`;
+}
+function filterEditor(id, tg) {
+  const st = SE.filt[id];
+  const part = (p, which, label, hint) => `<div class="fblk" data-fid="${esc(id)}" data-fp="${which}">
+    <div class="fhead"><span class="sblk-t">${label}</span><span class="sp"></span><label class="rxsw" title="Для опытных: Python-регулярка, без учёта регистра"><span class="sw sm ${p.mode === "regex" ? "on" : ""}" data-fmode></span>Регулярное выражение</label></div>
+    ${p.mode === "words" ? `<div class="chips">${p.words.map((w, k) => wordChip(w, k, which === "inc", p.words)).join("")}<span class="chip add" data-fadd>${svg("plus")}слово</span></div>`
+      : `<textarea class="input area mono" data-frx rows="2" spellcheck="false">${esc(p.regex)}</textarea>${p.can ? "" : `<div class="hint">Это выражение не разложить на слова (в нём спецсимволы), поэтому оно открыто как есть. Проверим, что оно компилируется, при сохранении.</div>`}`}
+    <div class="hint">${hint}</div></div>`;
+  // у секции без своего поля действует общий фильтр: показываем его и говорим, что он общий
+  const inh = w => (st.orig.inherited || []).includes(w) ? " Сейчас здесь общий список из «Фильтров»: если поменять его тут, у источника будет свой." : "";
+  return part(st.inc, "inc", tg ? "Искать в тексте поста" : "Искать в названии",
+    (tg ? "Пост попадает в ленту, если в тексте есть хотя бы одно слово." : "Вакансия попадает в ленту, если в названии есть хотя бы одно слово. У постов Telegram слова ищутся во всём тексте.") + " Пусто: проходят все." + inh("include"))
+    + part(st.exc, "exc", "Исключать", "Если слово есть в названии, вакансия не попадёт в ленту. Слово ищется и как часть: «тестиров» отсечёт «тестировщик» и «тестирование». Нажмите на слово, чтобы искать только целиком." + inh("exclude"))
+    + (st.err ? `<div class="hintbox bad">${svg("alert")}<span>${esc(st.err)}</span></div>` : "");
+}
+function ftestBox(r) {
+  if (!r) return "";
+  if (r.loading) return `<div class="hintbox"><span class="spin"></span><span>Считаем по собранным…</span></div>`;
+  if (r.error) return `<div class="hintbox bad">${svg("alert")}<span>${esc(r.error)}</span></div>`;
+  if (!r.dates.length) return `<div class="hintbox">${svg("alert")}<span>Собранных вакансий пока нет: запустите сбор, потом проверьте фильтр.</span></div>`;
+  const list = (t, xs) => xs.length ? `<div style="margin-top:4px"><b>${t}:</b> ${xs.map(x => "«" + esc(x) + "»").join(", ")}</div>` : "";
+  return `<div class="hintbox ok">${svg("check")}<div>За ${r.dates.length} ${plural(r.dates.length, "день", "дня", "дней")} сбора (${r.dates.map(dshort).join(", ")}): из ${r.total} ${plural(r.total, "вакансии", "вакансий", "вакансий")} в ленте фильтр прошли бы ${r.passed}.${r.filtered ? ` Отсеянных при сборе ${r.filtered}, из них теперь прошли бы ${r.filtered_back}.` : ""}
+    ${list("Проходят", r.pass_examples)}${list("Не проходят", r.drop_examples)}${list("Вернулись бы", r.back_examples)}<div class="hint" style="margin-top:6px">Считается на этом компьютере, без запросов к сайтам. В ленте только то, что уже прошло старый фильтр при сборе.</div></div></div>`;
+}
+function renderFilters() {
+  const box = $("#filtBox");
+  if (!box || !SE.d) return;
+  const st = fstate("g", SE.d.filters);
+  box.innerHTML = filterEditor("g") + `<div class="sfoot"><button class="btn sm primary" data-fsave="g">${svg("save")}Сохранить фильтры</button><button class="btn sm" data-ftest="g">${svg("search")}Проверить на собранных</button>${filtDirty("g") ? `<span class="dirty-dot"></span><span class="faint">не сохранено</span>` : ""}</div>${ftestBox(st.res)}`;
+}
+
+/* ---------- источники: список и редакторы ---------- */
+function renderSources() {
+  const d = SE.d, box = $("#srcBox");
+  if (!box || !d) return;
+  const on = d.sections.filter(s => s.enabled).length;
+  $("#srcCount").textContent = `${on} из ${d.sections.length} включены`;
+  box.innerHTML = addPanel() + `<div class="srclist">${d.sections.map(srcRow).join("")}</div>
+    <div class="hint">${d.file === "config.json" ? "Всё пишется в config.json. Перед первой правкой за сеанс рядом остаётся копия config.json.bak-<время>." : "config.json пока нет, сборщик работает по config.example.json. Первая правка создаст config.json из примера."} Нажмите на источник, чтобы открыть его настройки.</div>`;
+}
+function srcRow(s) {
+  const open = SE.open.has(s.key);
+  const dirty = (SE.drafts[s.key] && !same(SE.drafts[s.key], s.section)) || SE.extra[s.key] !== undefined || filtDirty("s:" + s.key);
+  return `<div class="src2 ${s.enabled ? "" : "off"} ${open ? "open" : ""}" data-key="${esc(s.key)}">
+   <div class="src srch" data-toggle="${esc(s.key)}"><div class="lg">${esc(s.logo)}</div><div class="nm"><b>${esc(s.label)}${dirty ? ` <span class="dirty-dot" title="Есть несохранённые правки"></span>` : ""}</b><span>${esc(s.note)}${s.kind === "заказ" ? " · заказы" : ""}${s.new ? ` · ${s.new} в последнем сборе` : ""}</span></div>
+   <span class="chev">${svg(open ? "down" : "right")}</span><span class="sw ${s.enabled ? "on" : ""}" data-src="${esc(s.key)}" title="Включить или выключить"></span></div>
+   ${open ? `<div class="sedit">${srcEditor(s)}</div>` : ""}</div>`;
+}
+function srcEditor(s) {
+  const k = s.key, dr = draft(k), ed = s.editor;
+  let body = ed === "telegram" ? tgEditor(s, dr) : ed === "hh" ? hhEditor(s, dr) : ed === "habr" ? habrEditor(s, dr)
+    : ed === "list" ? listEditor(s, dr) : ed === "site" || ed === "rss" ? siteEditor(s, dr) : "";
+  if (ed === "freelance") {
+    body = `<div class="hintbox ${s.limited ? "warn" : ""}">${svg(s.limited ? "alert" : "file")}<span>${esc(FREELANCE_NOTE[s.use] || "Фриланс-биржа")}. ${s.limited ? esc(s.limited) + " " : ""}Здесь только включение: категории и фильтры этой биржи правятся в config.json вручную.</span></div>`;
+  } else {
+    if (s.filters) { fstate("s:" + k, s.filters); body += `<div class="sblk"><div class="sblk-t">Свои фильтры этого источника <span class="faint" style="font-weight:400">· заменяют общие</span></div>${filterEditor("s:" + k, s.use === "telegram")}<div><button class="btn sm" data-ftest="s:${esc(k)}">${svg("search")}Проверить на собранных</button></div>${ftestBox(SE.filt["s:" + k].res)}</div>`; }
+    body += extraEditor(s, dr);
+  }
+  const fst = SE.d.fetch || {};
+  return body + `<div class="sfoot">${ed !== "freelance" ? `<button class="btn sm primary" data-ssave="${esc(k)}">${svg("save")}Сохранить</button>` : ""}
+     <button class="btn sm" data-sfetch="${esc(k)}" ${fst.enabled && s.enabled ? "" : "disabled"} title="${esc(!fst.enabled ? fst.reason : !s.enabled ? "Источник выключен" : "Запустить fetch.py --only " + k)}">${svg("download")}Собрать сейчас только этот источник</button>
+     ${s.custom ? `<button class="btn sm ghost" data-sdel="${esc(k)}">${svg("x")}Удалить источник</button>` : ""}<span class="sp"></span><span class="faint mono" style="font-size:11.5px">${esc(k)}</span></div>
+     ${SE.err[k] ? `<div class="hintbox bad">${svg("alert")}<span>${esc(SE.err[k])}</span></div>` : ""}
+     ${SE.saved[k] ? `<div class="hintbox ok">${svg("check")}<span>Сохранили. Новые источники заработают при следующем сборе.</span></div>` : ""}`;
+}
+function extraKeys(s, dr) { return Object.keys(dr).filter(x => !s.handled.includes(x)); }
+function extraEditor(s, dr) {
+  const ks = extraKeys(s, dr);
+  if (!ks.length && s.editor !== "json") return "";
+  const obj = {};
+  ks.forEach(x => { obj[x] = dr[x]; });
+  const text = SE.extra[s.key] ?? JSON.stringify(obj, null, 1);
+  return `<details class="fold sblk" ${s.editor === "json" ? "open" : ""}><summary><span class="sblk-t">Дополнительно (JSON)</span></summary>
+    <textarea class="input area mono" data-sextra="${esc(s.key)}" spellcheck="false" rows="${Math.min(16, text.split("\n").length + 1)}">${esc(text)}</textarea>
+    <div class="hint">Остальные настройки источника как в config.json. Перед сохранением проверим, что это правильный JSON и поля знакомы сборщику.</div></details>`;
+}
+function checkBox(r) {
+  if (!r) return "";
+  if (r.loading) return `<div class="hintbox"><span class="spin"></span><span>Проверяем… обычно до 20 секунд${r.site ? ", если вакансии на отдельных страницах, чуть дольше" : ""}</span></div>`;
+  if (r.error) return `<div class="hintbox bad">${svg("alert")}<span>${esc(r.error)}</span></div>`;
+  let head;
+  if (r.kind === "telegram") head = r.found && r.total ? `Канал @${esc(r.channel)} найден: за ${r.days} ${plural(r.days, "день", "дня", "дней")} ${r.posts} ${plural(r.posts, "пост", "поста", "постов")}, фильтр проходят ${r.passed}.` : esc(r.note);
+  else if (r.kind === "site") head = r.ok ? `Нашли ${r.found} ${plural(r.found, "вакансию", "вакансии", "вакансий")}, фильтр проходят ${r.passed}.` : esc(r.note);
+  else head = r.ok ? `В ленте ${r.found} ${plural(r.found, "запись", "записи", "записей")}, за ${r.days} ${plural(r.days, "день", "дня", "дней")} ${r.recent}, фильтр проходят ${r.passed}.` : esc(r.note);
+  const note = r.ok && r.note ? `<div class="hint" style="margin-top:4px">${esc(r.note)}</div>` : "";
+  const ex = (r.examples || []).map(x => `<li class="${x.pass ? "" : "nopass"}"><b>${esc(short(x.title, 110))}</b>${[x.company, x.salary].filter(v => v && v !== "см. текст").map(v => ` · ${esc(short(v, 60))}`).join("")}${safeUrl(x.url) ? ` · <a href="${esc(safeUrl(x.url))}" target="_blank" rel="noopener noreferrer">ссылка</a>` : ""}${x.pass ? "" : ` <span class="faint">(не проходит фильтр)</span>`}</li>`).join("");
+  return `<div class="hintbox ${r.ok ? "ok" : "warn"} checkres">${svg(r.ok ? "check" : "alert")}<div>${head}${note}${ex ? `<ul class="exl">${ex}</ul>` : ""}</div></div>`;
+}
+function tgEditor(s, dr) {
+  const ch = dr.channels || [];
+  return `<div class="sblk"><div class="sblk-t">Каналы <span class="faint" style="font-weight:400">· ${ch.length}</span></div>
+   <div class="chips">${ch.map((c, n) => `<span class="chip"><a href="https://t.me/s/${encodeURIComponent(c)}" target="_blank" rel="noopener noreferrer">@${esc(c)}</a><span class="x" data-tgdel="${esc(s.key)}" data-n="${n}" title="Убрать канал">${svg("x")}</span></span>`).join("") || `<span class="muted">Каналов пока нет</span>`}</div>
+   <div class="airow"><input class="input" data-tgin="${esc(s.key)}" placeholder="@канал или ссылка t.me/..." value="${esc(SE.tgIn[s.key] || "")}"><button class="btn sm" data-tgcheck="${esc(s.key)}">${svg("search")}Проверить</button><button class="btn sm" data-tgadd="${esc(s.key)}">${svg("plus")}Добавить</button></div>
+   ${checkBox(SE.checks["tg:" + s.key])}
+   <div class="hint">Подходят публичные каналы с веб-лентой t.me/s/имя. Канал удаляется крестиком, изменения запишутся кнопкой «Сохранить».</div></div>`;
+}
+function hhSummary(q) {
+  const area = q.area ? ((SE.d.hh_areas.find(a => a[0] === String(q.area)) || [])[1] || "регион " + q.area) : "все регионы";
+  const per = (HH_PERIODS.find(p => p[0] === String(q.search_period || "")) || ["", "период " + q.search_period])[1];
+  return [q.text ? "«" + q.text + "»" : "без текста", q.search_field === "name" ? "в названии" : "везде", area, q.schedule === "remote" ? "удалёнка" : "", per].filter(Boolean).join(" · ");
+}
+function hhEditor(s, dr) {
+  const qs = dr.queries || [], f = SE.hhForm[s.key];
+  return `<div class="hintbox warn" style="margin:0">${svg("alert")}<span>Кнопки «Проверить» для hh.ru нет: сайт блокирует частые запросы. Поиск проверится при следующем сборе, а собирать hh.ru стоит раз в день.</span></div>
+   <div class="sblk"><div class="sblk-t">Поиски</div>
+   ${qs.map((q, n) => f && f.i === n ? hhForm(s.key, f) : `<div class="qrow"><span>${esc(hhSummary(q))}</span><span class="sp"></span><button class="btn sm ghost" data-hhedit="${esc(s.key)}" data-n="${n}">Изменить</button><button class="btn sm ghost" data-hhdel="${esc(s.key)}" data-n="${n}" title="Удалить поиск">${svg("x")}</button></div>`).join("") || `<div class="muted">Поисков нет</div>`}
+   ${f && f.i === -1 ? hhForm(s.key, f) : f ? "" : `<div><button class="btn sm" data-hhnew="${esc(s.key)}">${svg("plus")}Добавить поиск</button></div>`}</div>`;
+}
+function hhForm(key, f) {
+  const q = f.q, areas = SE.d.hh_areas, custom = f.custom;
+  const rest = Object.keys(q).filter(x => !HH_OWN.includes(x));
+  return `<div class="qform" data-hhform="${esc(key)}">
+   <div class="grid2"><div class="field"><label>Текст запроса</label><input class="input" data-hq="text" value="${esc(q.text || "")}" placeholder="python OR django"></div>
+    <div class="field"><label>Где искать</label><select class="input" data-hq="search_field"><option value="name" ${q.search_field === "name" ? "selected" : ""}>в названии вакансии</option><option value="" ${q.search_field !== "name" ? "selected" : ""}>везде: название, описание, компания</option></select></div></div>
+   <div class="grid2"><div class="field"><label>Город или регион</label><select class="input" data-hq="area_sel"><option value="" ${!custom && !q.area ? "selected" : ""}>не задан: все регионы</option>${areas.map(([c, n]) => `<option value="${c}" ${!custom && String(q.area) === c ? "selected" : ""}>${esc(n)}</option>`).join("")}<option value="custom" ${custom ? "selected" : ""}>свой код…</option></select>
+     ${custom ? `<input class="input" data-hq="area" value="${esc(q.area || "")}" placeholder="код региона, например 88" style="margin-top:6px">` : ""}
+     <div class="hint">Нужного города нет? Выберите его в поиске на hh.ru: код будет в адресе страницы после area=, его и впишите в «свой код».</div></div>
+    <div class="field"><label>Период</label><select class="input" data-hq="search_period">${HH_PERIODS.map(([v, l]) => `<option value="${v}" ${String(q.search_period || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
+   <label class="chk"><input type="checkbox" data-hq="remote" ${q.schedule === "remote" ? "checked" : ""}>Только удалёнка</label>
+   ${rest.length ? `<div class="hint" style="margin:0">Остальные параметры остаются как были: ${rest.map(x => esc(x + "=" + q[x])).join(", ")}</div>` : ""}
+   <div class="airow"><button class="btn sm primary" data-hhok="${esc(key)}">${svg("check")}${key === "__add" ? "Добавить поиск" : "Готово"}</button>${key === "__add" ? "" : `<button class="btn sm ghost" data-hhcancel="${esc(key)}">Отмена</button>`}</div></div>`;
+}
+function readHhForm(form, f) {
+  const v = name => { const el = $(`[data-hq="${name}"]`, form); return el ? (el.type === "checkbox" ? el.checked : el.value.trim()) : null; };
+  const q = f.q;
+  q.text = v("text") || "";
+  if (v("search_field") === "name") q.search_field = "name"; else delete q.search_field;
+  const sel = v("area_sel");
+  f.custom = sel === "custom";
+  const area = f.custom ? (v("area") ?? q.area ?? "") : sel;
+  if (area) q.area = String(area); else delete q.area;
+  if (v("remote")) q.schedule = "remote"; else if (q.schedule === "remote") delete q.schedule;
+  const per = v("search_period");
+  if (per) q.search_period = per; else delete q.search_period;
+}
+function hhFormDone(f) {
+  if (!f.q.text) throw new Error("Впишите текст запроса, например python");
+  if (f.q.area && !/^\d{1,7}$/.test(f.q.area)) throw new Error("Код региона hh.ru это число, например 88");
+  return f.q;
+}
+function habrEditor(s, dr) {
+  const qs = dr.queries || [];
+  return `<div class="sblk"><div class="sblk-t">Поиски</div>${qs.map((q, n) => {
+    const rest = Object.entries(q).filter(([x]) => x !== "q" && x !== "remote").flatMap(([x, v]) => Array.isArray(v) ? v.map(y => `${x}=${y}`) : [`${x}=${v}`]).join("\n");
+    return `<div class="qform" data-habr="${esc(s.key)}" data-n="${n}"><div class="grid2"><div class="field"><label>Текст (q)</label><input class="input" data-hb="q" value="${esc(q.q || "")}" placeholder="например, python"></div>
+      <div class="field"><label>Формат</label><label class="chk" style="height:34px"><input type="checkbox" data-hb="remote" ${String(q.remote) === "true" ? "checked" : ""}>Только удалёнка</label></div></div>
+      <div class="field"><label>Остальные параметры, по одному в строке: ключ=значение</label><textarea class="input area mono" data-hb="rest" rows="2" spellcheck="false" placeholder="skills[]=446">${esc(rest)}</textarea></div>
+      <div class="airow"><span class="hint" style="margin:0;flex:1">Как в адресе поиска на career.habr.com: skills[]=446 это Python, s[]=2 бэкенд, locations[]=c_&lt;код города&gt;.</span><button class="btn sm ghost" data-hbdel="${esc(s.key)}" data-n="${n}">${svg("x")}Удалить поиск</button></div></div>`;
+  }).join("") || `<div class="muted">Поисков нет</div>`}<div><button class="btn sm" data-hbnew="${esc(s.key)}">${svg("plus")}Добавить поиск</button></div></div>`;
+}
+function readHabr(box, q) {
+  const get = n => $(`[data-hb="${n}"]`, box);
+  const out = {};
+  const text = get("q").value.trim();
+  if (text) out.q = text;
+  if (get("remote").checked) out.remote = "true";
+  get("rest").value.split("\n").map(x => x.trim()).filter(Boolean).forEach(line => {
+    const i = line.indexOf("="), k = (i > 0 ? line.slice(0, i) : line).trim(), v = i > 0 ? line.slice(i + 1).trim() : "";
+    if (k in out && k !== "q" && k !== "remote") out[k] = [].concat(out[k], v); else if (k !== "q" && k !== "remote") out[k] = v;
+  });
+  Object.keys(q).forEach(x => delete q[x]);
+  Object.assign(q, out);
+}
+function listEditor(s, dr) {
+  const f = s.list_field, arr = dr[f] || [];
+  return `<div class="sblk"><div class="sblk-t">${esc(LIST_LABEL[f] || f)}</div><textarea class="input area mono" data-slist="${esc(s.key)}" data-lf="${esc(f)}" rows="${Math.max(3, Math.min(12, arr.length + 1))}" spellcheck="false">${esc(arr.join("\n"))}</textarea>${LIST_HINT[s.use] ? `<div class="hint" style="margin:0">${LIST_HINT[s.use]}</div>` : ""}</div>`;
+}
+function siteEditor(s, dr) {
+  const site = s.editor === "site", f = site ? "pages" : "feeds", arr = dr[f] || [];
+  return `<div class="sblk"><div class="field"><label>Название в интерфейсе</label><input class="input" data-stitle="${esc(s.key)}" value="${esc(dr.title || "")}" maxlength="80" style="width:100%"></div>
+   <div class="field"><label>${site ? "Страницы со списком вакансий" : "Ленты RSS или Atom"}, по одной в строке</label><textarea class="input area mono" data-slist="${esc(s.key)}" data-lf="${f}" rows="${Math.max(2, Math.min(8, arr.length + 1))}" spellcheck="false">${esc(arr.join("\n"))}</textarea></div>
+   ${site ? `<div class="grid2"><div class="field"><label>Часть адреса страницы вакансии (необязательно)</label><input class="input mono" data-spat="${esc(s.key)}" value="${esc(dr.link_pattern || "")}" placeholder="/vacancy/" style="width:100%"></div>
+     <div class="field"><label>Сколько страниц вакансий открывать за сбор</label><input class="input" type="number" min="1" max="100" data-smax="${esc(s.key)}" value="${esc(dr.max_details || 20)}" style="width:110px"></div></div>` : ""}
+   <div class="airow"><button class="btn sm" data-scheck="${esc(s.key)}">${svg("search")}Проверить ${site ? "первую страницу" : "первую ленту"}</button></div>${checkBox(SE.checks["src:" + s.key])}</div>`;
+}
+
+/* ---------- «Добавить источник» ---------- */
+const ADD_TYPES = [["tg", "msg", "Telegram-канал", "публичный канал с вакансиями"], ["hh", "search", "Поиск hh.ru", "запрос, город, удалёнка"],
+  ["site", "globe", "Сайт с вакансиями", "страница поиска с разметкой schema.org"], ["rss", "link", "RSS или Atom", "лента вакансий"]];
+function addPanel() {
+  const a = SE.add;
+  if (!a) return "";
+  const close = `<button class="btn sm ghost" data-addclose title="Закрыть">${svg("x")}</button>`;
+  const back = `<button class="btn sm ghost" data-addtype="">${svg("left")}Другой тип</button>`;
+  if (!a.type) return `<div class="addsrc"><div class="addsrc-h"><b>Какой источник добавить?</b><span class="sp"></span>${close}</div><div class="addtypes">${ADD_TYPES.map(([t, ic, l, d]) => `<button class="addtype" data-addtype="${t}"><span class="mi">${svg(ic)}</span><b>${l}</b><span>${d}</span></button>`).join("")}</div></div>`;
+  if (a.type === "done") return `<div class="addsrc"><div class="hintbox ok" style="margin:0">${svg("check")}<span>Добавили: ${esc(a.label)}. Новые источники заработают при следующем сборе.</span></div>
+    <div class="airow"><button class="btn sm" data-sfetch="${esc(a.key)}" ${(SE.d.fetch || {}).enabled ? "" : `disabled title="${esc((SE.d.fetch || {}).reason || "")}"`}>${svg("download")}Собрать сейчас только этот источник</button><button class="btn sm" data-addtype="">${svg("plus")}Добавить ещё</button><span class="sp"></span>${close}</div></div>`;
+  const head = `<div class="addsrc-h">${back}<b>${ADD_TYPES.find(t => t[0] === a.type)[2]}</b><span class="sp"></span>${close}</div>`;
+  if (a.type === "tg") return `<div class="addsrc">${head}<div class="airow"><input class="input" data-addin="channel" value="${esc(a.channel || "")}" placeholder="@канал или ссылка t.me/..."><button class="btn sm" data-addcheck>${svg("search")}Проверить</button><button class="btn sm primary" data-addsave>${svg("plus")}Добавить</button></div>
+    ${checkBox(a.res)}<div class="hint" style="margin:0">Канал добавится в источник «Telegram-каналы». Проверка покажет, сколько постов за последние дни и сколько проходят фильтры.</div></div>`;
+  if (a.type === "hh") return `<div class="addsrc">${head}<div class="hintbox warn" style="margin:0">${svg("alert")}<span>Проверки для hh.ru нет: сайт блокирует частые запросы. Поиск заработает при следующем сборе.</span></div>${hhForm("__add", a.f)}</div>`;
+  const site = a.type === "site", ready = a.res && a.res.ok && a.checked === addSig(a);
+  return `<div class="addsrc">${head}
+    <div class="field"><label>${site ? "Ссылка на страницу поиска или списка вакансий" : "Ссылка на ленту RSS или Atom"}</label><input class="input mono" data-addin="url" value="${esc(a.url || "")}" placeholder="https://" style="width:100%"></div>
+    ${site ? `<div class="field"><label>Часть адреса страницы вакансии (необязательно)</label><input class="input mono" data-addin="pattern" value="${esc(a.pattern || "")}" placeholder="/vacancy/" style="width:100%"><div class="hint">Нужна, если на странице списка нет разметки: тогда откроем ссылки с этой частью адреса и прочитаем вакансии на них.</div></div>` : ""}
+    <div class="field"><label>Название в интерфейсе (необязательно)</label><input class="input" data-addin="title" value="${esc(a.title || "")}" maxlength="80" style="width:100%"></div>
+    <div class="airow"><button class="btn sm" data-addcheck>${svg("search")}Проверить</button><button class="btn sm primary" data-addsave ${ready ? "" : `disabled title="Сначала проверьте: добавить можно источник, где нашлись вакансии"`}>${svg("plus")}Добавить</button></div>
+    ${checkBox(a.res)}
+    <div class="hint" style="margin:0">${site ? "Подходят сайты с разметкой schema.org JobPosting (её используют многие сайты вакансий для поисковиков). hh.ru и kwork.ru здесь не подойдут: у них свои источники." : "Ленту обычно видно по значку RSS или в адресе вроде /feed, /rss, .xml."}</div></div>`;
+}
+const addSig = a => `${(a.url || "").trim()}|${(a.pattern || "").trim()}`;
+const tgName = v => { v = String(v || "").trim(); const m = /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/(?:s\/)?([A-Za-z0-9_]+)\/?(?:\?.*)?$/i.exec(v); if (m) v = m[1]; v = v.replace(/^@/, ""); return /^[A-Za-z0-9_]{4,32}$/.test(v) ? v : ""; };
+
+async function runCheck(slot, body, site) {
+  if (SE.checking) return toast("Уже идёт проверка, дождитесь её");
+  SE.checking = true;
+  const set = v => { if (slot === "add") SE.add.res = v; else SE.checks[slot] = v; };
+  set({loading: true, site});
+  renderSources();
+  try {
+    const r = await api("/api/sources/check", body);
+    set(r);
+    if (slot === "add" && SE.add) SE.add.checked = addSig(SE.add);
+  } catch (e) { set({error: e.message}); }
+  SE.checking = false;
+  renderSources();
+}
+async function saveAdd() {
+  const a = SE.add, d = SE.d;
+  try {
+    let r, label;
+    if (a.type === "tg") {
+      const c = tgName(a.channel);
+      if (!c) throw new Error("Имя канала: латинские буквы, цифры и _, от 4 до 32 символов. Можно @канал или ссылку t.me/канал");
+      const cur = secByKey("telegram");
+      const sec = clone(cur ? (SE.drafts.telegram || cur.section) : {channels: []});
+      sec.channels = sec.channels || [];
+      if (sec.channels.includes(c)) throw new Error(`Канал @${c} уже есть в списке`);
+      sec.channels.push(c);
+      r = await api("/api/sources", {key: "telegram", section: sec});
+      delete SE.drafts.telegram;
+      label = "канал @" + c; a.key = "telegram";
+    } else if (a.type === "hh") {
+      readHhForm($('[data-hhform="__add"]'), a.f);
+      const q = hhFormDone(a.f), cur = secByKey("hh");
+      const sec = clone(cur ? (SE.drafts.hh || cur.section) : {queries: []});
+      sec.queries = (sec.queries || []).concat([q]);
+      r = await api("/api/sources", {key: "hh", section: sec});
+      delete SE.drafts.hh;
+      label = "поиск hh.ru " + hhSummary(q); a.key = "hh";
+    } else {
+      const site = a.type === "site", url = (a.url || "").trim();
+      const sec = site ? {use: "jsonld", pages: [url], link_pattern: (a.pattern || "").trim(), max_details: 20} : {use: "rss", feeds: [url]};
+      let host = "";
+      try { host = new URL(url).hostname.replace(/^www\./, ""); } catch (e) { /* проверит сервер */ }
+      sec.title = (a.title || "").trim() || host;
+      sec.enabled = true;
+      r = await api("/api/sources", {section: sec});
+      label = `${site ? "сайт" : "лента"} «${sec.title}»`; a.key = r.key;
+    }
+    applySources(r);
+    SE.add = {type: "done", key: a.key, label};
+    toast(r.backup ? `Добавили. Копия config.json до правки: ${r.backup}` : "Добавили в config.json", 4000);
+    renderSources();
+  } catch (e) { a.res = {error: e.message}; renderSources(); }
+}
+async function runFetch(key) {
+  const s = secByKey(key);
+  if (s && s.limited && !confirm(s.limited + "\n\nЗапустить сбор сейчас?")) return;
+  try {
+    const j = await api("/api/sources/fetch", {key, confirm: !!(s && s.limited)});
+    S.jobs = S.jobs.filter(x => x.id !== j.id).concat(j);
+    renderJobs();
+    pollJobs();
+    toast("Сбор запущен, ход видно в углу экрана");
+  } catch (e) { fail(e); }
+}
+async function saveSection(k) {
+  const s = secByKey(k), dr = clone(draft(k));
+  delete SE.err[k];
+  if (SE.extra[k] !== undefined) {
+    let obj;
+    try { obj = JSON.parse(SE.extra[k].trim() || "{}"); } catch (e) { SE.err[k] = "В «Дополнительно (JSON)» ошибка: " + e.message; return renderSources(); }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) { SE.err[k] = "«Дополнительно (JSON)»: нужен объект в фигурных скобках"; return renderSources(); }
+    extraKeys(s, dr).forEach(x => { delete dr[x]; });
+    Object.assign(dr, obj);
+  }
+  const st = SE.filt["s:" + k];
+  if (st) {
+    if (partChanged(st.inc, st.orig.include)) dr.filter_include = fvalue(st.inc);
+    if (partChanged(st.exc, st.orig.exclude)) dr.filter_exclude = fvalue(st.exc);
+  }
+  try {
+    const r = await api("/api/sources", {key: k, section: dr});
+    applySources(r);
+    SE.saved[k] = true;
+    delete SE.drafts[k]; delete SE.extra[k]; delete SE.filt["s:" + k]; delete SE.hhForm[k];
+    toast(r.created ? "Создали config.json из примера и сохранили" : r.backup ? `Сохранили. Копия до правки: ${r.backup}` : "Сохранили в config.json", r.backup ? 5000 : 2600);
+  } catch (e) { SE.err[k] = e.message; }
+  renderSources();
+}
+async function saveFilters() {
+  const st = SE.filt.g, body = {};
+  if (partChanged(st.inc, st.orig.include)) body.include = fvalue(st.inc);
+  if (partChanged(st.exc, st.orig.exclude)) body.exclude = fvalue(st.exc);
+  if (!Object.keys(body).length) return toast("Фильтры не менялись");
+  try {
+    const r = await api("/api/sources", {filters: body});
+    applySources(r);
+    const res = st.res;
+    delete SE.filt.g;
+    renderFilters();
+    SE.filt.g.res = res;
+    toast("Фильтры сохранены. Они сработают при следующем сборе", 3500);
+  } catch (e) { st.err = e.message; }
+  renderFilters();
+}
+async function testFilter(id) {
+  const st = SE.filt[id], body = {include: fvalue(st.inc), exclude: fvalue(st.exc)};
+  if (id.startsWith("s:")) body.key = id.slice(2);
+  st.res = {loading: true};
+  id === "g" ? renderFilters() : renderSources();
+  try { st.res = await api("/api/sources/filter-test", body); st.err = ""; } catch (e) { st.res = {error: e.message}; }
+  id === "g" ? renderFilters() : renderSources();
+}
+function addWordInput(chip, st, which, rerender) {
+  chip.innerHTML = `<input class="chip-in" placeholder="Enter, чтобы добавить">`;
+  const inp = $("input", chip);
+  inp.focus();
+  let done = false;
+  const commit = () => {
+    if (done) return;
+    done = true;
+    const p = st[which];
+    inp.value.split(",").map(x => x.trim().replace(/\s+/g, " ")).filter(Boolean).forEach(t => { if (!p.words.some(w => w.t === t)) p.words.push({t, s: false, e: false}); });
+    rerender();
+  };
+  inp.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); commit(); } if (e.key === "Escape") { done = true; rerender(); } };
+  inp.onblur = commit;
+}
+
+/* события блока настроек: один обработчик на весь #setBody, разметка перерисовывается частями */
+function bindSettingsEditor() {
+  const box = $("#setBody");
+  box.addEventListener("click", async e => {
+    const t = e.target, at = sel => t.closest(sel);
+    let el;
+    if ((el = at("[data-src]"))) {
+      e.stopPropagation();
+      try {
+        const k = el.dataset.src, on = !el.classList.contains("on");
+        const r = await api("/api/source", {key: k, enabled: on});
+        if (SE.drafts[k]) SE.drafts[k].enabled = on;
+        SE.d = await api("/api/sources");
+        renderSources();
+        toast(r.created ? "Создали config.json из примера и записали" : r.backup ? `Записали в config.json. Копия до правки: ${r.backup}` : "Записали в config.json", r.backup ? 5000 : 2600);
+      } catch (err) { fail(err); }
+      return;
+    }
+    if ((el = at("[data-toggle]"))) { const k = el.dataset.toggle; SE.open.has(k) ? SE.open.delete(k) : SE.open.add(k); delete SE.saved[k]; return renderSources(); }
+    if (at("[data-addopen]")) { SE.add = {type: null}; renderSources(); $("#setSources").scrollIntoView({block: "start", behavior: "smooth"}); return; }
+    if (at("[data-addclose]")) { SE.add = null; return renderSources(); }
+    if ((el = at("[data-addtype]"))) {
+      const ty = el.dataset.addtype;
+      SE.add = {type: ty || null};
+      if (ty === "hh") SE.add.f = {i: -1, q: {text: "", search_field: "name", schedule: "remote", search_period: "3", order_by: "publication_time", items_on_page: "50"}, custom: false};
+      return renderSources();
+    }
+    if (at("[data-addcheck]")) {
+      const a = SE.add;
+      if (a.type === "tg") return runCheck("add", {kind: "telegram", channel: a.channel || ""});
+      return runCheck("add", {kind: a.type, url: (a.url || "").trim(), link_pattern: (a.pattern || "").trim()}, a.type === "site");
+    }
+    if (at("[data-addsave]")) return saveAdd();
+    if ((el = at("[data-ssave]"))) return saveSection(el.dataset.ssave);
+    if ((el = at("[data-sfetch]"))) return runFetch(el.dataset.sfetch);
+    if ((el = at("[data-sdel]"))) {
+      const k = el.dataset.sdel, s = secByKey(k);
+      if (!confirm(`Удалить источник «${s ? s.label : k}» из config.json? Уже собранные вакансии останутся.`)) return;
+      try { const r = await api("/api/sources", {delete: k}); applySources(r); SE.open.delete(k); delete SE.drafts[k]; toast("Удалили из config.json"); renderSources(); } catch (err) { fail(err); }
+      return;
+    }
+    if ((el = at("[data-scheck]"))) {
+      const k = el.dataset.scheck, dr = draft(k), s = secByKey(k), site = s.editor === "site";
+      const url = ((site ? dr.pages : dr.feeds) || [])[0] || "";
+      if (!url) return toast("Сначала впишите ссылку");
+      return runCheck("src:" + k, {kind: site ? "site" : "rss", url, link_pattern: dr.link_pattern || "", key: k}, site);
+    }
+    if ((el = at("[data-tgcheck]"))) { const k = el.dataset.tgcheck; return runCheck("tg:" + k, {kind: "telegram", channel: SE.tgIn[k] || "", key: k}); }
+    if ((el = at("[data-tgadd]"))) {
+      const k = el.dataset.tgadd, c = tgName(SE.tgIn[k]);
+      if (!c) return toast("Имя канала: латинские буквы, цифры и _, от 4 до 32 символов. Можно @канал или ссылку t.me/канал", 5000);
+      const dr = draft(k);
+      dr.channels = dr.channels || [];
+      if (!dr.channels.includes(c)) dr.channels.push(c);
+      SE.tgIn[k] = "";
+      toast(`@${c} в списке. Нажмите «Сохранить», чтобы записать`);
+      return renderSources();
+    }
+    if ((el = at("[data-tgdel]"))) { const dr = draft(el.dataset.tgdel); dr.channels.splice(+el.dataset.n, 1); return renderSources(); }
+    if ((el = at("[data-hhnew]"))) { SE.hhForm[el.dataset.hhnew] = {i: -1, q: {text: "", search_field: "name", schedule: "remote", search_period: "3", order_by: "publication_time", items_on_page: "50"}, custom: false}; return renderSources(); }
+    if ((el = at("[data-hhedit]"))) {
+      const k = el.dataset.hhedit, n = +el.dataset.n, q = clone(draft(k).queries[n]);
+      SE.hhForm[k] = {i: n, q, custom: !!q.area && !SE.d.hh_areas.some(a => a[0] === String(q.area))};
+      return renderSources();
+    }
+    if ((el = at("[data-hhdel]"))) { const dr = draft(el.dataset.hhdel); dr.queries.splice(+el.dataset.n, 1); return renderSources(); }
+    if ((el = at("[data-hhcancel]"))) { delete SE.hhForm[el.dataset.hhcancel]; return renderSources(); }
+    if ((el = at("[data-hhok]"))) {
+      const k = el.dataset.hhok;
+      if (k === "__add") return saveAdd();
+      const f = SE.hhForm[k];
+      readHhForm(el.closest("[data-hhform]"), f);
+      try { hhFormDone(f); } catch (err) { return toast(err.message, 4000); }
+      const dr = draft(k);
+      dr.queries = dr.queries || [];
+      if (f.i < 0) dr.queries.push(f.q); else dr.queries[f.i] = f.q;
+      delete SE.hhForm[k];
+      toast("Поиск изменён. Нажмите «Сохранить», чтобы записать");
+      return renderSources();
+    }
+    if ((el = at("[data-hbnew]"))) { const dr = draft(el.dataset.hbnew); dr.queries = (dr.queries || []).concat([{q: "", remote: "true"}]); return renderSources(); }
+    if ((el = at("[data-hbdel]"))) { const dr = draft(el.dataset.hbdel); dr.queries.splice(+el.dataset.n, 1); return renderSources(); }
+    /* фильтры */
+    const fb = at("[data-fid]");
+    if (fb) {
+      const id = fb.dataset.fid, which = fb.dataset.fp, st = SE.filt[id], p = st[which];
+      const rer = () => (id === "g" ? renderFilters() : renderSources());
+      if (at("[data-fmode]")) {
+        if (p.mode === "words") { p.regex = wordsRegex(p.words, which === "inc" ? "" : "(?!)"); p.mode = "regex"; }
+        else {
+          const w = regexWords(p.regex);
+          if (!w) return toast("Это выражение не разложить на слова: в нём спецсимволы. Оставьте режим регулярного выражения", 5000);
+          p.words = w; p.mode = "words"; p.can = true;
+        }
+        return rer();
+      }
+      if ((el = at("[data-fx]"))) { p.words.splice(+el.dataset.fx, 1); return rer(); }
+      if ((el = at("[data-fadd]"))) { if (!$("input", el)) addWordInput(el, st, which, rer); return; }
+      if ((el = at("[data-fk]")) && !at("input")) { const w = p.words[+el.dataset.fk]; const on = !(w.s && w.e); w.s = on; w.e = on; return rer(); }
+    }
+    if (at("[data-fsave]")) return saveFilters();
+    if ((el = at("[data-ftest]"))) return testFilter(el.dataset.ftest);
+    if ((el = at("[data-tplins]"))) {
+      const ta = $("#tplText");
+      if (!ta || ta.readOnly) return;
+      const ins = "{" + el.dataset.tplins + "}", a = ta.selectionStart, b = ta.selectionEnd;
+      ta.value = ta.value.slice(0, a) + ins + ta.value.slice(b);
+      ta.focus(); ta.setSelectionRange(a + ins.length, a + ins.length);
+      return;
+    }
+    if (at("#tplSave")) return saveTemplate();
+  });
+  box.addEventListener("input", e => {
+    const t = e.target, d = t.dataset;
+    if (d.addin && SE.add) { SE.add[d.addin] = t.value; return; }
+    if (d.tgin !== undefined) { SE.tgIn[d.tgin] = t.value; return; }
+    if (d.slist) { draft(d.slist)[d.lf] = t.value.split("\n").map(x => x.trim()).filter(Boolean); return; }
+    if (d.stitle) { const v = t.value.trim(); if (v) draft(d.stitle).title = v; else delete draft(d.stitle).title; return; }
+    if (d.spat) { draft(d.spat).link_pattern = t.value.trim(); return; }
+    if (d.smax) { const n = parseInt(t.value, 10); if (n > 0) draft(d.smax).max_details = n; return; }
+    if (d.sextra) { SE.extra[d.sextra] = t.value; return; }
+    if (d.hb) { const f = t.closest("[data-habr]"); readHabr(f, draft(f.dataset.habr).queries[+f.dataset.n]); return; }
+    if (d.frx !== undefined) { const fb = t.closest("[data-fid]"); SE.filt[fb.dataset.fid][fb.dataset.fp].regex = t.value; return; }
+  });
+  box.addEventListener("change", e => {
+    const t = e.target;
+    if (t.dataset.hq === "area_sel") {
+      const form = t.closest("[data-hhform]"), k = form.dataset.hhform, f = k === "__add" ? SE.add.f : SE.hhForm[k];
+      readHhForm(form, f);
+      if (f.custom) f.q.area = "";
+      renderSources();
+    } else if (t.dataset.hb === "remote") {
+      const f = t.closest("[data-habr]");
+      readHabr(f, draft(f.dataset.habr).queries[+f.dataset.n]);
+    }
+  });
+  box.addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    const d = e.target.dataset;
+    if (d.tgin !== undefined) { e.preventDefault(); $(`[data-tgadd="${CSS.escape(d.tgin)}"]`).click(); }
+    else if (d.addin === "channel") { e.preventDefault(); $("[data-addcheck]").click(); }
+  });
+}
+
+/* ---------- шаблон письма (режим «без ИИ») ---------- */
+function tplCard(t) {
+  if (!t) return "";
+  const miss = Object.entries(t.values || {}).filter(([, v]) => !v).map(([k]) => "{" + k + "}");
+  return `<div class="card wide" id="setTemplate"><div class="card-h"><h3>Шаблон письма</h3><div class="r"><span class="faint" style="font-size:12px">для режима «Без ИИ»</span></div></div><div class="card-b">
+   <div class="muted" style="font-size:13.5px;line-height:1.55">Кнопка «Черновик по шаблону» в ленте собирает письмо из этого шаблона, вашего профиля и вакансии. Факты берутся из резюме дословно: строки-пункты, где есть навыки из вакансии. Если чего-то нет, строка с пустым местом убирается. Нажмите на плейсхолдер, чтобы вставить его в текст.</div>
+   <div class="chips" style="margin:12px 0 10px">${t.placeholders.map(p => `<span class="chip pick" data-tplins="${esc(p)}" title="${esc(PH_HINT[p] || "")}">{${esc(p)}}</span>`).join("")}</div>
+   <textarea class="input area" id="tplText" rows="16" spellcheck="false" ${t.demo ? "readonly" : ""}>${esc(t.text)}</textarea>
+   ${miss.length ? `<div class="hintbox warn">${svg("alert")}<span>В profile/rules.md не нашлось: ${esc(miss.join(", "))}. В письме эти места останутся пустыми. Имя, роль и стаж пишутся в разделе «Кто я», контакты и подпись в «Контакты и подпись».</span></div>` : ""}
+   <div class="sfoot"><button class="btn sm primary" id="tplSave" ${t.demo ? `disabled title="В демо шаблон не сохраняется"` : ""}>${svg("save")}Сохранить шаблон</button><span class="faint mono" style="font-size:11.5px">${esc(t.path)}${t.exists ? "" : " · файла ещё нет, показан пример"}</span></div>
+  </div></div>`;
+}
+async function saveTemplate() {
+  try {
+    const r = await api("/api/letter-template", {text: $("#tplText").value});
+    SE.tpl = r;
+    toast(r.unknown && r.unknown.length ? `Сохранили. Незнакомые плейсхолдеры останутся как есть: ${r.unknown.map(x => "{" + x + "}").join(", ")}` : "Шаблон сохранён в profile/letter-template.md", 4500);
+  } catch (e) { fail(e); }
+}
+async function tplLetter(file) {
+  try {
+    const r = await api("/api/letter/template", {file});
+    toast(r.hints.length ? "Черновик готов. Над письмом подсказки, что дописать в профиль" : "Черновик по шаблону готов: перечитайте и поправьте", 4500);
+    await Promise.all([loadItems(), loadApps()]);
+    renderSide();
+    location.hash = "#letter/" + r.letter;
+  } catch (e) { fail(e); }
+}
+function tplNote(d) {
+  const f = d.facts;
+  if (!f || f.generator !== "template") return "";
+  const hints = Array.isArray(f.hints) && f.hints.length ? `<ul class="exl">${f.hints.map(h => `<li>${esc(h)}</li>`).join("")}</ul>` : "";
+  return `<div class="hintbox warn tplnote">${svg("alert")}<div><b>Собрано по шаблону без ИИ: перечитайте и поправьте.</b> Факты взяты из резюме дословно, остальное из шаблона. <a href="#settings/setTemplate">Изменить шаблон</a>${hints}</div></div>`;
 }
 
 /* ---------- своя нейросеть: форма подключения (настройки и онбординг) ---------- */
@@ -1321,7 +1901,7 @@ function obStep3() {
     </div>
     <div class="mode ${mode === "none" ? "on" : ""}" data-mode="none"><div class="top"><div class="mi">${svg("type")}</div><span class="radio"></span></div>
       <h4>Без ИИ</h4>
-      <p>Балл считаем по совпадению технологий из вашего профиля с текстом вакансии. Письма пишете сами в редакторе, проверка стиля подсветит тире и штампы.</p>
+      <p>Балл считаем по совпадению технологий из вашего профиля с текстом вакансии. Черновик письма собирается по шаблону из строк резюме, дальше правите сами, проверка стиля подсветит тире и штампы.</p>
       <p style="font-size:12.5px">Бесплатно, ничего не уходит в сеть. ИИ можно подключить позже в настройках.</p>
     </div>
    </div>
@@ -1330,7 +1910,7 @@ function obStep3() {
    <div class="card"><div class="card-h"><h3>Что даёт каждый режим</h3></div><div class="card-b" style="padding-top:8px">
     <table class="cmp"><thead><tr><th></th>${["claude", "local", "api", "none"].map(m => `<th class="${mode === m ? "sel" : ""}">${AI_LABEL[m]}</th>`).join("")}</tr></thead><tbody>
      ${[["Оценка вакансий", ["понимает смысл, а не слова", 3], ["зависит от модели, 7B грубее", 2], ["зависит от модели", 3], ["совпадение слов", 1]],
-        ["Сопроводительные письма", ["под вакансию, по вашим правилам", 3], ["черновик, править больше", 2], ["под вакансию", 3], ["пишете сами", 0]],
+        ["Сопроводительные письма", ["под вакансию, по вашим правилам", 3], ["черновик, править больше", 2], ["под вакансию", 3], ["по шаблону, без подстройки", 1]],
         ["Проверка фактов", ["каждое утверждение", 3], ["цитаты сверяет код", 2], ["цитаты сверяет код", 2], ["только стиль", 0]],
         ["Сколько стоит", ["входит в подписку", -1], ["бесплатно, нужен мощный компьютер", -1], ["по использованию", -1], ["бесплатно", -1]],
         ["Куда уходит резюме", ["в Claude целиком", -1], ["никуда", -1], ["провайдеру, без контактов и имени", -1], ["никуда", -1]]].map(r => {
@@ -1464,8 +2044,8 @@ async function obNext() {
 }
 
 /* ================= ЗАДАЧИ CLAUDE CODE ================= */
-const JOBNAME = {letter: "письмо", factcheck: "проверка фактов", score: "оценка"};
-const JOBVERB = {letter: "Пишем письмо", factcheck: "Проверяем факты", score: "Оцениваем"};
+const JOBNAME = {letter: "письмо", factcheck: "проверка фактов", score: "оценка", fetch: "сбор"};
+const JOBVERB = {letter: "Пишем письмо", factcheck: "Проверяем факты", score: "Оцениваем", fetch: "Собираем"};
 let dismissed = new Set(JSON.parse(sessionStorage.pr_dismissed || "[]"));
 let pollT = null, tickT = null;
 async function runJob(body) {
@@ -1510,7 +2090,7 @@ function renderJobs() {
     }
     // письмо берём то, что задача сама назвала или что относится к её вакансии (сервер отфильтровал)
     const letter = j.letter || (j.files || []).find(p => /^letters\/.*\.txt$/.test(p)) || "";
-    const link = j.status === "done" ? (letter ? `<a href="#letter/${encodeURIComponent(letter)}">Открыть письмо</a>` : j.action === "score" ? `<a href="#feed/${encodeURIComponent(j.target.endsWith(".md") ? j.target : "")}">К ленте</a>` : "") : `<span class="mono">${esc(j.log)}</span>`;
+    const link = j.status === "done" ? (letter ? `<a href="#letter/${encodeURIComponent(letter)}">Открыть письмо</a>` : j.action === "fetch" ? `<a href="#feed">К ленте</a>` : j.action === "score" ? `<a href="#feed/${encodeURIComponent(j.target.endsWith(".md") ? j.target : "")}">К ленте</a>` : "") : `<span class="mono">${esc(j.log)}</span>`;
     const outside = (j.outside || []).length ? `<div class="s warn-t">${svg("alert")}Задача изменила файлы вне letters/ и digest/: ${esc(j.outside.slice(0, 3).join(", "))}${j.outside.length > 3 ? " и ещё " + (j.outside.length - 3) : ""}. Проверьте их.</div>` : "";
     return `<div class="job ${j.status === "done" && !outside ? "ok" : "err"}"><span class="ic">${svg(j.status === "done" && !outside ? "check" : "alert")}</span><div style="min-width:0"><b>${j.status === "done" ? "Готово" : "Ошибка"}: ${JOBNAME[j.action]} · ${t}</b><div class="s">${target}${j.result ? " · " + esc(short(j.result, 140)) : ""}</div>${outside}<div>${link}</div></div><button class="x" data-dismiss="${esc(j.id)}" title="Скрыть">${svg("x")}</button></div>`;
   }).join("");
@@ -1546,6 +2126,7 @@ function bindStatic() {
   $("#tQ").oninput = e => { TF.q = e.target.value; localStorage.pr_tracker = JSON.stringify(TF); renderTracker(); };
   $("#tAdd").onclick = addForm;
   $("#tKind").onchange = e => { TF.kind = e.target.value; localStorage.pr_tracker = JSON.stringify(TF); renderTracker(); };
+  bindSettingsEditor();
   $("#wNext").onclick = obNext;
   $("#wBack").onclick = () => { location.hash = "#onboarding-" + (OB.step - 1); };
   $("#wSkip").onclick = () => { sessionStorage.skipOnb = "1"; location.hash = "#feed"; };

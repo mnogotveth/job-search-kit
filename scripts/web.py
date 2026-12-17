@@ -10,9 +10,11 @@
 Читает inbox/, digest/, letters/, tracker.csv, profile/, config.json.
 Пишет только: tracker.csv (статусы, заметки), state/ui.json (просмотрено/скрыто/избранное),
 state/settings.json (режим ИИ), state/ai.json и state/secrets.json (своя нейросеть),
-state/jobs/ (логи задач ИИ), digest/<дата>-scores.* (оценка), letters/<дата>/*.txt
-и *.facts.json (по кнопкам «Сохранить», «Это правда»), а в онбординге и настройках
-profile/ и config.json (старый файл перед перезаписью сохраняется как <имя>.bak-<время>).
+state/jobs/ (логи задач ИИ и сбора), digest/<дата>-scores.* (оценка), letters/<дата>/*.txt
+и *.facts.json (по кнопкам «Сохранить», «Это правда», «Черновик по шаблону»), а в онбординге
+и настройках profile/ (в том числе profile/letter-template.md) и config.json (редактор
+источников; старый файл перед первой правкой сохраняется как <имя>.bak-<время>).
+Кнопка «Собрать сейчас» запускает scripts/fetch.py --section <секция> --root <папка данных> в фоне.
 Никуда не откликается и ничего не отправляет.
 
 Письма и оценку по кнопке делает выбранный ИИ-помощник (state/settings.json, ai_mode):
@@ -20,7 +22,7 @@ profile/ и config.json (старый файл перед перезаписью
 - local / api: своя нейросеть через scripts/llm.py (Ollama, LM Studio, OpenAI-совместимый API,
   Anthropic). Запрос собирает и ответ записывает scripts/aitasks.py, у модели нет инструментов.
   Настройки в state/ai.json, ключи в state/secrets.json (права 600), во фронт ключ не отдаётся;
-- none: без ИИ, балл по словам.
+- none: без ИИ, балл по словам, письмо можно собрать по шаблону profile/letter-template.md (scripts/lettertpl.py).
 """
 import argparse
 import atexit
@@ -40,6 +42,8 @@ import sys
 import tempfile
 import threading
 import time
+import http.client
+import urllib.error
 import urllib.parse
 import webbrowser
 import zipfile
@@ -51,6 +55,9 @@ if str(CODE_ROOT / "scripts") not in sys.path:
 import rubric  # noqa: E402  рубрика баллов v1: итог по осям считает код
 import llm  # noqa: E402  своя нейросеть: OpenAI-совместимый API и Anthropic
 import aitasks  # noqa: E402  задачи ИИ без инструментов: оценка, письмо, проверка фактов
+import common  # noqa: E402  public_fetch: проверка своих сайтов без локальных и частных адресов
+import lettertpl  # noqa: E402  черновик письма по шаблону в режиме «без ИИ»
+import srcedit  # noqa: E402  редактор источников: схема config.json, фильтры словами, проверки
 UI_DIR = CODE_ROOT / "scripts" / "ui"
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -123,10 +130,93 @@ def read_json(path, default):
         return default
 
 
+# свои записи сервера в охраняемые файлы (config.json, profile/...): путь от корня данных -> (mtime_ns, размер)
+# после записи (None: сервер файл удалил). Задача ИИ, которая шла в это время, не должна получить за них
+# «изменила файлы вне letters/»
+OWN_WRITES = {}
+# снимки охраняемых файлов идущих задач ИИ: id задачи -> guard_snapshot() на старте
+RUNNING_GUARDS = {}
+# id задачи -> пути, которые за время задачи поменял кто-то кроме сервера, а сервер потом перезаписал
+# (сохранил источники, трекер, профиль). Перезапись прячет чужую правку, поэтому в outside они идут всегда
+TAMPERED = {}
+_NO_WRITE = object()
+
+
+def file_state(path):
+    """(mtime_ns, размер) файла или None, если его нет. Симлинк разворачиваем, как guard_snapshot"""
+    try:
+        st = pathlib.Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def guard_name(path):
+    """Путь от корня данных или пустая строка, если файл вне его"""
+    path = pathlib.Path(path)
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        pass
+    try:
+        # путь через симлинк на папку (/var и /private/var на macOS): сам файл не разворачиваем
+        return (path.parent.resolve() / path.name).relative_to(ROOT).as_posix()
+    except (ValueError, OSError):
+        return ""
+
+
+def is_guarded(name):
+    """Попадает ли путь (от корня данных) в guard_snapshot"""
+    parts = name.split("/")
+    if len(parts) == 1:
+        return name in GUARDED_FILES
+    return parts[0] in GUARDED and "__pycache__" not in parts and not (parts[0] == "examples" and "state" in parts)
+
+
+def check_guarded(path):
+    """Вызывать перед своей записью в файл. Если охраняемый файл с начала идущей задачи поменял не сервер
+    (состояние не совпадает ни со снимком задачи, ни с последней своей записью), помечаем его у этой задачи:
+    после нашей записи чужая правка иначе стала бы невидна. Возвращает id задач, у которых пометили"""
+    name = guard_name(path)
+    if not name or not is_guarded(name):
+        return set()
+    cur, own = file_state(path), OWN_WRITES.get(name, _NO_WRITE)
+    hit = set()
+    for job_id, snap in list(RUNNING_GUARDS.items()):
+        if cur != snap.get(name) and cur != own:
+            TAMPERED.setdefault(job_id, set()).add(name)
+            hit.add(job_id)
+    return hit
+
+
+def guard_begin(job):
+    """Снимки на старте задачи ИИ: файлы letters/ и digest/ и охраняемые файлы. Снимок охраняемых
+    запоминаем, по нему check_guarded ловит чужие правки до своей записи"""
+    guard_before = guard_snapshot()
+    RUNNING_GUARDS[job["id"]] = guard_before
+    return snapshot(), guard_before
+
+
+def note_own_write(path):
+    """Запомнить, что файл только что записал сам web.py (или модуль по его просьбе, например lettertpl).
+    Вызывать сразу после записи, а перед записью check_guarded. Файлы вне корня данных пропускаем"""
+    name, state = guard_name(path), file_state(path)
+    if name and state is not None:
+        OWN_WRITES[name] = state
+
+
+def note_own_delete(path):
+    """Сервер сам удалил файл (симлинк резюме перед заменой обычным файлом)"""
+    name = guard_name(path)
+    if name:
+        OWN_WRITES[name] = None
+
+
 def write_atomic(path, text):
     """Пишет во временный файл рядом и подменяет: при сбое старый файл остаётся целым.
     Если путь это симлинк, пишем в файл, на который он указывает, а ссылку не трогаем"""
-    path = pathlib.Path(path)
+    path = orig = pathlib.Path(path)
+    check_guarded(orig)
     if path.is_symlink():
         path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,6 +233,7 @@ def write_atomic(path, text):
         except OSError:
             pass
         raise
+    note_own_write(orig)
 
 
 def read_text(path, default=""):
@@ -1294,7 +1385,7 @@ def gen_state():
     mode = ai_mode()
     reason, engine = "", AI_MODE_LABELS[mode]
     if mode == "none":
-        reason = "Выбран режим «без ИИ». Подключить ИИ можно в настройках."
+        reason = "Выбран режим «без ИИ»: письмо можно собрать по шаблону, а оценку и проверку фактов делает ИИ. Подключить его можно в настройках."
     elif mode == "claude":
         if not is_repo_root():
             reason = ("Claude Code работает только с данными в корне репозитория, а сейчас открыто "
@@ -1358,6 +1449,14 @@ def sources_list():
         if not isinstance(section, dict):
             continue
         label, logo, note = SOURCE_INFO.get(key, (key, key[:2], ""))
+        use = section.get("use", key)
+        if key not in SOURCE_INFO and use in ("jsonld", "rss"):
+            label, logo, note = (section.get("title") or key)[:80], "rs" if use == "rss" else "</>", \
+                ("RSS-лента" if use == "rss" else "сайт по schema.org")
+        elif key not in SOURCE_INFO and use == "telegram":
+            label, logo, note = (section.get("title") or key)[:80], "tg", ""
+        elif section.get("title"):
+            label = str(section["title"])[:80]
         extra = ""
         if section.get("channels"):
             n = len(section["channels"])
@@ -1414,7 +1513,16 @@ def backup(path):
     while target.exists():
         n += 1
         target = path.with_name(f"{path.name}.bak-{stamp}-{n}")
+    # copy2 переносит mtime исходника: если исходник за время задачи ИИ поменял не сервер,
+    # копия несёт ту же чужую правку и помечается вместе с ним
+    hit = check_guarded(path)
     shutil.copy2(path, target)
+    note_own_write(target)
+    name = guard_name(target)
+    if name and is_guarded(name):
+        for job_id in hit:
+            if job_id in RUNNING_GUARDS:
+                TAMPERED.setdefault(job_id, set()).add(name)
     return rel_or_str(target)
 
 
@@ -1430,6 +1538,322 @@ def set_source(payload):
         cfg[key]["enabled"] = bool(payload.get("enabled"))
         write_json(CONFIG, cfg, indent)
     return {"created": created, "backup": bak, **sources_list()}
+
+
+# ---------- редактор источников ----------
+
+CHECK = {"lock": threading.Lock(), "last": 0.0}
+CHECK_GAP = 2.0  # секунд между проверками «Проверить»
+CHECKED_OK = {}  # адрес сайта или ленты -> время удачной проверки: новый источник добавляется только после неё
+CHECKED_TTL = 3600
+FETCH_TIMEOUT = 20 * 60
+LIMITED = {"hh": "hh.ru блокирует частые запросы: собирайте его не чаще раза в день.",
+           "kwork": "Kwork банит адрес примерно после 20 запросов за 20 минут, и тогда kwork.ru не откроется даже в браузере. "
+                    "Собирайте не чаще раза в день."}
+
+
+def config_for_write():
+    """(config, создаётся ли заново): свой config.json, а если его нет, копия config.example.json"""
+    if not CONFIG.exists():
+        cfg = read_json(CODE_ROOT / "config.example.json", {})
+        return (cfg if isinstance(cfg, dict) else {}), True
+    cfg = read_json(CONFIG, None)
+    if not isinstance(cfg, dict):
+        raise ValueError("config.json не читается как JSON. Поправьте его вручную (копии .bak лежат рядом) "
+                         "или переименуйте, тогда создадим новый из примера.")
+    return cfg, False
+
+
+def write_config(cfg, created):
+    bak = "" if created else backup_once(CONFIG)
+    indent = json_indent(read_text(CONFIG if CONFIG.exists() else CODE_ROOT / "config.example.json"))
+    write_json(CONFIG, cfg, indent)
+    return bak
+
+
+def fetch_state():
+    """Можно ли запустить сбор из интерфейса и идёт ли он сейчас"""
+    # копия списка: задачи добавляются из других потоков, живой словарь мог бы смениться во время перебора
+    running = next((j for j in list(JOBS.values()) if j["action"] == "fetch" and j["status"] == "running"), None)
+    reason = "В демо сбор не запускается: данные вымышленные. Запустите интерфейс без --demo." if DEMO["on"] else ""
+    return {"enabled": not reason, "reason": reason, "running": running["target"] if running else ""}
+
+
+def sources_state():
+    cfg, src = config_data()
+    cfg = cfg if isinstance(cfg, dict) else {}
+    listed = sources_list()
+    sections = []
+    for item in listed["sources"]:
+        key = item["key"]
+        sec = cfg.get(key)
+        if not isinstance(sec, dict):
+            continue
+        use = sec.get("use", key)
+        has_filters = "filter_include" in sec or "filter_exclude" in sec
+        sections.append({
+            **item, "use": use, "editor": srcedit.editor_of(key, sec), "section": sec,
+            "handled": srcedit.handled_keys(key, sec), "list_field": srcedit.LIST_FIELDS.get(use, ""),
+            "custom": use in ("jsonld", "rss") and key not in SOURCE_INFO,
+            "limited": LIMITED.get(use, ""),
+            "filters": {"include": srcedit.filter_view(sec.get("filter_include", cfg.get("include", ""))),
+                        # без своего filter_exclude сборщик берёт общий exclude (как fetch.py): его и показываем.
+                        # Фронт шлёт фильтр при сохранении, только если его поменяли, поэтому общий в секцию не попадёт
+                        "exclude": srcedit.filter_view(sec.get("filter_exclude", cfg.get("exclude", "(?!)"))),
+                        "inherited": [k for k in ("include", "exclude") if "filter_" + k not in sec]} if has_filters else None,
+        })
+    return {
+        "file": src, "latest": listed["latest"], "sections": sections,
+        "filters": {"include": srcedit.filter_view(cfg.get("include", "")),
+                    "exclude": srcedit.filter_view(cfg.get("exclude", "(?!)"))},
+        "globals": {k: cfg.get(k) for k in ("days", "max_details", "max_age_days")},
+        "hh_areas": srcedit.HH_AREAS, "demo": DEMO["on"], "fetch": fetch_state(),
+    }
+
+
+def save_sources(payload):
+    """Правка источников: {"key", "section"} (секция целиком), {"section"} без key для нового сайта или ленты,
+    {"filters": {...}} для общих include/exclude, {"delete": key} для своих сайтов и лент"""
+    key = ""
+    with LOCK:
+        cfg, created = config_for_write()
+        if "filters" in payload:
+            if not isinstance(payload["filters"], dict):
+                raise ValueError("filters: ожидается объект")
+            cfg.update(srcedit.validate_globals(payload["filters"], cfg))
+        if payload.get("delete"):
+            key = str(payload["delete"])
+            sec = cfg.get(key)
+            if not isinstance(sec, dict) or key in SOURCE_INFO or sec.get("use") not in ("jsonld", "rss"):
+                raise ValueError("удалить можно только свой сайт или RSS-ленту, остальные источники выключаются переключателем")
+            del cfg[key]
+            key = ""
+        if "section" in payload:
+            sec = payload["section"]
+            key = str(payload.get("key") or "")
+            if not isinstance(sec, dict):
+                raise ValueError("section: ожидается объект")
+            if not key:
+                use = sec.get("use")
+                if use not in ("jsonld", "rss"):
+                    raise ValueError("новым источником можно добавить сайт (use: jsonld) или RSS-ленту (use: rss)")
+                urls = sec.get("pages" if use == "jsonld" else "feeds")
+                first = urls[0].strip() if isinstance(urls, list) and urls and isinstance(urls[0], str) else ""
+                if time.time() - CHECKED_OK.get(first, 0) > CHECKED_TTL:
+                    raise ValueError("Сначала нажмите «Проверить»: добавить можно только источник, где нашлись вакансии.")
+                key = srcedit.new_key(cfg, "site" if use == "jsonld" else "rss", first)
+                old = None
+            else:
+                old = cfg.get(key)
+                if old is None and key in ("telegram", "hh"):
+                    old = {}  # первый канал или первый поиск hh: секции ещё нет
+                elif not isinstance(old, dict):
+                    raise ValueError("нет такого источника")
+            cfg[key] = srcedit.validate_section(key, sec, old)
+        bak = write_config(cfg, created)
+    return {"ok": True, "key": key, "created": created, "backup": bak, **sources_state()}
+
+
+def net_error(exc):
+    """Сетевая ошибка проверки по-человечески, без внутренних путей"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"сайт ответил ошибкой {exc.code}" + (": страница не найдена" if exc.code == 404 else
+                                                     ": доступ закрыт" if exc.code in (401, 403) else "")
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, common.UnsafeURL):
+        return str(reason)
+    text = str(reason)
+    if "timed out" in text or isinstance(reason, TimeoutError):
+        return "сайт не ответил за 20 секунд"
+    if "CERTIFICATE" in text.upper():
+        return "у сайта неправильный сертификат https"
+    return "не удалось открыть: " + public_error(text)[:200]
+
+
+def check_source(payload):
+    """«Проверить»: канал Telegram, сайт со schema.org или RSS. Одна проверка за раз, не чаще раза в 2 секунды"""
+    kind = payload.get("kind")
+    if kind not in ("telegram", "site", "rss"):
+        raise ValueError("kind: telegram, site или rss")
+    if not CHECK["lock"].acquire(blocking=False):
+        raise ValueError("Уже идёт другая проверка, дождитесь её.")
+    try:
+        if time.time() - CHECK["last"] < CHECK_GAP:
+            raise ValueError("Проверять можно не чаще раза в 2 секунды. Нажмите ещё раз чуть позже.")
+        CHECK["last"] = time.time()
+        cfg, _ = config_data()
+        cfg = cfg if isinstance(cfg, dict) else {}
+        key = str(payload.get("key") or ("telegram" if kind == "telegram" else ""))
+        sec = cfg.get(key) if isinstance(cfg.get(key), dict) else {}
+        include = sec.get("filter_include", cfg.get("include", ""))
+        exclude = sec.get("filter_exclude", cfg.get("exclude", "(?!)"))
+        try:
+            days = max(1, min(90, int(sec.get("days", cfg.get("days", 3)))))
+        except (TypeError, ValueError):
+            days = 3
+        try:
+            if kind == "telegram":
+                return srcedit.check_telegram(payload.get("channel"), days, include, exclude)
+            url = str(payload.get("url") or "").strip()
+            if len(url) > 500:
+                raise ValueError("ссылка длиннее 500 символов")
+            common.check_public_url(url)
+            if kind == "site":
+                pattern = srcedit.v_str(200)(payload.get("link_pattern") or "", "часть адреса вакансии")
+                res = srcedit.check_site(url, pattern, include, exclude)
+            else:
+                res = srcedit.check_rss(url, days, include, exclude)
+            if res.get("ok"):
+                CHECKED_OK[url] = time.time()
+            return res
+        except common.UnsafeURL as exc:
+            raise ValueError(str(exc))
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            raise ValueError(net_error(exc))
+    finally:
+        CHECK["lock"].release()
+
+
+def test_filter(payload):
+    """«Проверить на собранных»: сколько вакансий из последних 3 дней сбора прошло бы фильтр. Без сети"""
+    cfg, _ = config_data()
+    cfg = cfg if isinstance(cfg, dict) else {}
+    include = srcedit.v_filter("")(payload.get("include", cfg.get("include", "")), "Искать")
+    exclude = srcedit.v_filter("(?!)")(payload.get("exclude", cfg.get("exclude", "(?!)")), "Исключать")
+    section = str(payload.get("key") or "")
+    if section and not isinstance(cfg.get(section), dict):
+        raise ValueError("нет такого источника")
+    return {**srcedit.filter_test(ROOT, cfg, include, exclude, section), "include": include, "exclude": exclude}
+
+
+def start_fetch(payload):
+    """«Собрать сейчас только этот источник»: fetch.py --section <секция> в фоне, как задача в углу экрана.
+    --section берёт ровно эту секцию (--only совпал бы и с другими секциями того же сборщика по use)"""
+    st = fetch_state()
+    if not st["enabled"]:
+        raise ValueError(st["reason"])
+    key = str(payload.get("key") or "")
+    cfg, _ = config_data()
+    sec = cfg.get(key) if isinstance(cfg, dict) else None
+    if not srcedit.SECTION_KEY_RE.fullmatch(key) or not isinstance(sec, dict):
+        raise ValueError("нет такого источника")
+    use = sec.get("use", key)
+    if use not in srcedit.SOURCES:
+        raise ValueError(f"для источника {key} нет сборщика")
+    if sec.get("enabled") is False:
+        raise ValueError("источник выключен: включите его переключателем")
+    if use in LIMITED and not payload.get("confirm"):
+        raise ValueError(LIMITED[use] + " Подтвердите запуск.")
+    with LOCK:
+        running = next((j for j in list(JOBS.values()) if j["action"] == "fetch" and j["status"] == "running"), None)
+        if running:
+            if running["target"] == key:
+                return job_public(running)
+            raise ValueError(f"Уже идёт сбор источника {running['target']}. Дождитесь конца.")
+        job_id = dt.datetime.now().strftime("%Y%m%d-%H%M%S-") + str(len(JOBS) + 1)
+        job = {"id": job_id, "action": "fetch", "target": key, "status": "running", "step": "запускается",
+               "started": time.time(), "finished": None, "result": "", "files": [], "letter": "", "outside": [],
+               "log": f"state/jobs/{job_id}.log", "engine": "сборщик", "mode": "fetch"}
+        JOBS[job_id] = job
+    cmd = fetch_cmd(key)
+    threading.Thread(target=run_fetch, args=(job, cmd), daemon=True).start()
+    return job_public(job)
+
+
+def fetch_cmd(key):
+    """Команда сбора одной секции: ключ уже проверен по SECTION_KEY_RE и есть в config.json"""
+    return [sys.executable, str(CODE_ROOT / "scripts" / "fetch.py"), "--section", key, "--root", str(ROOT)]
+
+
+def run_fetch(job, cmd):
+    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    proc, summary = None, None
+    try:
+        with (ROOT / job["log"]).open("w", encoding="utf-8") as log:
+            log.write("$ fetch.py --section " + job["target"] + "\n\n")
+            proc = subprocess.Popen(cmd, cwd=str(CODE_ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", env=child_env())
+            PROCS[job["id"]] = proc
+            timer = threading.Timer(FETCH_TIMEOUT, lambda: timeout_job(job, "Остановлено: сбор идёт дольше 20 минут"))
+            timer.start()
+            for line in proc.stdout:
+                log.write(line)
+                log.flush()
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        summary = json.loads(line)
+                    except ValueError:
+                        pass
+                elif line:
+                    job["step"] = public_error(line)[:120]
+            proc.wait()
+            timer.cancel()
+        if job["status"] == "running":
+            if proc.returncode == 0 and isinstance(summary, dict):
+                n, skipped = summary.get("new", 0), summary.get("skipped") or {}
+                job["status"] = "done"
+                job["result"] = (f"Новых: {n}" + (f", отсеяно фильтром {skipped.get('filter', 0)}" if skipped.get("filter") else "")
+                                 + (f", уже видели {skipped.get('seen', 0)}" if skipped.get("seen") else "") + ".")
+            else:
+                job["status"] = "error"
+                job["result"] = f"сборщик завершился с кодом {proc.returncode}, подробности в {job['log']}"
+    except Exception as exc:  # noqa: BLE001
+        job["status"], job["result"] = "error", public_error(exc)
+    job["finished"] = time.time()
+    PROCS.pop(job["id"], None)
+
+
+# ---------- письмо по шаблону (режим «без ИИ») ----------
+
+def template_state():
+    text, _ = lettertpl.template_text(ROOT, CODE_ROOT, create=False)
+    values = lettertpl.profile_data(read_text(PROFILE / "rules.md"), parse_rules())
+    return {"text": text, "exists": (PROFILE / "letter-template.md").is_file(), "path": lettertpl.TEMPLATE_REL,
+            "placeholders": list(lettertpl.PLACEHOLDERS), "values": {k: values.get(k, "") for k in ("имя", "роль", "стаж", "контакты", "подпись")},
+            "demo": DEMO["on"]}
+
+
+def save_template(payload):
+    demo_guard()
+    text = payload.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("шаблон пустой")
+    if len(text) > lettertpl.MAX_TEMPLATE:
+        raise ValueError("шаблон длиннее 20 000 символов")
+    text = text.replace("\r\n", "\n")
+    unknown = sorted(set(re.findall(r"\{([^{}\n]{1,30})\}", text)) - set(lettertpl.PLACEHOLDERS))
+    path = PROFILE / "letter-template.md"
+    with LOCK:
+        bak = backup_once(path) if path.exists() else ""
+        write_atomic(path, text.rstrip() + "\n")
+    return {"saved": lettertpl.TEMPLATE_REL, "backup": bak, "unknown": unknown, **template_state()}
+
+
+def template_letter(payload):
+    """«Черновик по шаблону»: письмо из profile/letter-template.md без ИИ, сразу с .facts.json"""
+    file = str(payload.get("file") or "").strip()
+    path = (ROOT / file).resolve()
+    if INBOX.resolve() not in path.parents or path.suffix != ".md" or not path.is_file():
+        raise ValueError("нет такой вакансии")
+    file = rel(path)
+    skills = profile_skills()
+    match, _ = word_match(path, skills)
+    me = parse_rules()
+    # шаблона нет: build создаст его из примера через aitasks.write_atomic, мимо своего write_atomic
+    tpl = ROOT / lettertpl.TEMPLATE_REL
+    fresh = not DEMO["on"] and not tpl.exists()
+    if fresh:
+        check_guarded(tpl)
+    letter, facts, hints, values = lettertpl.build(ROOT, CODE_ROOT, file, match, skills, dict(TECH_RE), me,
+                                                   create_template=not DEMO["on"])
+    if fresh and tpl.exists():
+        note_own_write(tpl)
+    contacts = aitasks.owner_contacts(read_text(PROFILE / "rules.md"), me.get("name", ""))
+    with LOCK:
+        letter_rel, data = lettertpl.write(ROOT, dt.date.today().isoformat(), job_base(file), kind_of({"file": file}),
+                                           letter, facts, hints, contacts, values=values)
+    return {"letter": letter_rel, "hints": hints, "facts": len(facts), "style": data["style"]}
 
 
 def settings_info():
@@ -1737,7 +2161,9 @@ def save_resume(payload):
         if path.is_symlink():
             # ссылку заменяем обычным файлом, файл по ссылке не трогаем (интерфейс предупреждает об этом)
             link = home_short(os.path.realpath(str(path)))
+            check_guarded(path)
             path.unlink()
+            note_own_delete(path)
         write_atomic(path, text)
     return {"saved": rel_or_str(path), "backup": bak, "unlinked": link, **resume_preview(text)}
 
@@ -1998,22 +2424,21 @@ def snapshot():
 
 
 def guard_snapshot():
-    """Время изменения файлов кода и профиля: после задачи сравниваем, не тронул ли агент лишнего"""
+    """(mtime_ns, размер) файлов кода и профиля: после задачи сравниваем, не тронул ли агент лишнего"""
     out = {}
     for name in GUARDED:
         folder = ROOT / name
         if folder.is_dir():
             for p in folder.rglob("*"):
-                if p.is_file() and "__pycache__" not in p.parts and not (name == "examples" and "state" in p.parts):
-                    try:
-                        out[str(p.relative_to(ROOT))] = p.stat().st_mtime_ns
-                    except OSError:
-                        pass
+                key = p.relative_to(ROOT).as_posix()
+                if p.is_file() and is_guarded(key):
+                    state = file_state(p)
+                    if state is not None:
+                        out[key] = state
     for name in GUARDED_FILES:
-        try:
-            out[name] = (ROOT / name).stat().st_mtime_ns
-        except OSError:
-            pass
+        state = file_state(ROOT / name)
+        if state is not None:
+            out[name] = state
     return out
 
 
@@ -2098,7 +2523,7 @@ def start_job(payload):
         target, extra["date"] = f"inbox/{date}/", date
         globs = [f"digest/{date}-scores.json", f"digest/{date}-scores.md"]
     with LOCK:
-        running = [j for j in JOBS.values() if j["status"] == "running"]
+        running = [j for j in list(JOBS.values()) if j["status"] == "running" and j["action"] != "fetch"]
         for job in running:
             if job["action"] == action and job["target"] == target:
                 return job_public(job)
@@ -2120,7 +2545,7 @@ def start_job(payload):
 def run_job(job, cmd):
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = ROOT / job["log"]
-    before, guard_before = snapshot(), guard_snapshot()
+    before, guard_before = guard_begin(job)
     proc = None
     try:
         with log_path.open("w", encoding="utf-8") as log:
@@ -2161,7 +2586,14 @@ def finish_job(job, before, guard_before):
     if job["action"] == "factcheck":
         letter = job["target"]
     guard_after = guard_snapshot()
-    outside = sorted(p for p in set(guard_before) | set(guard_after) if guard_before.get(p) != guard_after.get(p))
+    # файлы, которые за время задачи записал сам сервер (сохранение источников, шаблона, профиля), не в счёт,
+    # если после нашей записи их никто не трогал: mtime и размер те же, что мы запомнили. Но если до нашей
+    # записи файл поменял кто-то ещё (check_guarded), он в счёт всегда
+    RUNNING_GUARDS.pop(job["id"], None)
+    tampered = TAMPERED.pop(job["id"], set())
+    outside = sorted(p for p in set(guard_before) | set(guard_after) | tampered
+                     if p in tampered or (guard_before.get(p) != guard_after.get(p)
+                                          and not (p in guard_after and OWN_WRITES.get(p) == guard_after[p])))
     job.update(files=files, letter=letter, outside=outside[:20], finished=time.time())
     PROCS.pop(job["id"], None)
 
@@ -2189,7 +2621,7 @@ def run_api_job(job, mode, key_name):
     (scripts/aitasks.py), у модели нет файлов и инструментов. Лог без ключа и без заголовков"""
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = ROOT / job["log"]
-    before, guard_before = snapshot(), guard_snapshot()
+    before, guard_before = guard_begin(job)
     cfg = llm_cfg(mode)
     key = cfg_key(cfg)
     try:
@@ -2269,10 +2701,10 @@ def api_task(job, ctx):
     return out + "."
 
 
-def timeout_job(job):
+def timeout_job(job, message="Остановлено: дольше 15 минут"):
     proc = PROCS.get(job["id"])
     if proc and proc.poll() is None:
-        job["status"], job["result"] = "error", "Остановлено: дольше 15 минут"
+        job["status"], job["result"] = "error", message
         proc.kill()
 
 
@@ -2411,6 +2843,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, {**ai_public(), "gen": gen_state()})
             elif url.path == "/api/jobs":
                 self.send(200, {"jobs": jobs_snapshot(), "gen": gen_state()})
+            elif url.path == "/api/sources":
+                self.send(200, sources_state())
+            elif url.path == "/api/letter-template":
+                self.send(200, template_state())
             else:
                 self.send(404, {"error": "not found"})
         except Exception as exc:  # noqa: BLE001
@@ -2462,6 +2898,12 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/run": start_job,
                 "/api/ai": save_ai,
                 "/api/ai/test": test_ai,
+                "/api/sources": save_sources,
+                "/api/sources/check": check_source,
+                "/api/sources/filter-test": test_filter,
+                "/api/sources/fetch": start_fetch,
+                "/api/letter-template": save_template,
+                "/api/letter/template": template_letter,
             }
             fn = routes.get(path)
             if not fn:

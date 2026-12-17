@@ -15,7 +15,10 @@ import json
 import re
 import time
 
-from common import PAUSE, get, http_url, ld_blocks, to_text
+from common import PAUSE, get, http_url, ld_blocks, site_url_ok, to_text
+
+# ссылки из config.json открываем только на этом сайте: секцию не направить на 127.0.0.1 или в локальную сеть
+SITES = ("jobtoo.ru",)
 
 ID_RE = re.compile(r"-([0-9a-f]{8})$")
 
@@ -31,7 +34,9 @@ def fetch_jobtoo(cfg, log):
     since = (dt.date.today() - dt.timedelta(days=cfg.get("days", 3))).isoformat()
     slug_rx = re.compile(cfg.get("slug_include", "python"), re.I)
 
-    if cfg.get("sitemap"):
+    if cfg.get("sitemap") and not site_url_ok(cfg["sitemap"], SITES):
+        log(f"jobtoo: пропускаю sitemap {str(cfg['sitemap'])[:120]}: подходят только ссылки https://jobtoo.ru/...")
+    elif cfg.get("sitemap"):
         try:
             xml = get(cfg["sitemap"])
         except Exception as exc:
@@ -63,6 +68,9 @@ def fetch_jobtoo(cfg, log):
 
     page_rx = re.compile(cfg.get("page_include", "python"), re.I)
     for page_url in cfg.get("pages", []):
+        if not site_url_ok(page_url, SITES):
+            log(f"jobtoo: пропускаю {str(page_url)[:120]}: подходят только ссылки https://jobtoo.ru/...")
+            continue
         try:
             page = get(page_url)
         except Exception as exc:
