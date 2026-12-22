@@ -1,10 +1,10 @@
 """hirehi.ru: ItemList в ld+json на странице поиска, JobPosting на странице вакансии"""
 import html
-import json
 import re
 import time
 
 from common import PAUSE, get, http_url, ld_blocks, site_url_ok, to_text
+from sources.jsonld import salary_text
 
 # ссылки из config.json открываем только на этом сайте: секцию не направить на 127.0.0.1 или в локальную сеть
 SITES = ("hirehi.ru",)
@@ -60,8 +60,6 @@ def detail_hirehi(item):
         item["company"] = org.get("name", "") if isinstance(org, dict) else ""
         item["published"] = block.get("datePosted", "")
         item["formats"] = block.get("jobLocationType", "")
-        salary = block.get("baseSalary")
-        if salary:
-            item["salary"] = json.dumps(salary, ensure_ascii=False)[:200]
+        item["salary"] = salary_text(block.get("baseSalary")) or item.get("salary") or "не указана"
         return to_text(block.get("description", ""))
     return ""

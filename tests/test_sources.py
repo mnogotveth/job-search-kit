@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import common  # noqa: E402
 import srcedit  # noqa: E402
 import web  # noqa: E402
-from sources import jsonld, rss, telegram  # noqa: E402
+from sources import hirehi, jsonld, rss, telegram  # noqa: E402
 
 POSTING = {
     "@context": "https://schema.org", "@type": "JobPosting",
@@ -245,6 +245,21 @@ class TestRss(unittest.TestCase):
         self.assertEqual(rss.parse_date("2026-12-01"), "2026-12-01T00:00:00")
         items = [{"published": "2000-01-01T00:00:00+00:00"}, {"published": ""}, {"published": "2999-01-01T00:00:00"}]
         self.assertEqual(len(rss.fresh(items, 3)), 2)
+
+
+class TestHirehiSalary(unittest.TestCase):
+    def detail(self, **extra):
+        page = f'<script type="application/ld+json">{json.dumps({**POSTING, **extra})}</script>'
+        item = {"url": "https://hirehi.ru/x-1", "salary": "не указана"}
+        with mock.patch.object(hirehi, "get", lambda url: page):
+            hirehi.detail_hirehi(item)
+        return item["salary"]
+
+    def test_salary_is_text(self):
+        # раньше в ленту попадал сырой JSON: {"@type": "MonetaryAmount", ...}
+        base = {"@type": "MonetaryAmount", "currency": "RUB", "value": {"@type": "QuantitativeValue", "value": 57500, "unitText": "MONTH"}}
+        self.assertEqual(self.detail(baseSalary=base), "57 500 ₽ в месяц".replace(" ", " "))
+        self.assertEqual(self.detail(baseSalary=None), "не указана")
 
 
 class TestTelegramPages(unittest.TestCase):
