@@ -15,6 +15,7 @@ import os
 import re
 import socket
 import ssl
+import tempfile
 import threading
 import time
 import urllib.error
@@ -27,6 +28,24 @@ UA = (
 )
 PAUSE = 1.5
 MAX_BYTES = 5_000_000  # ответ больше 5 МБ не читаем: страница вакансии столько не весит
+FETCH_BUSY = 3  # код выхода fetch.py, если другой сбор уже идёт
+
+
+def write_atomic(path, text):
+    """Пишет во временный файл рядом и подменяет: при обрыве старый файл остаётся целым"""
+    path = str(path)
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def http_url(url):

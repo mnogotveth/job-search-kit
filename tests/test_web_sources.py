@@ -70,6 +70,64 @@ class TestFetchCommand(TmpRoot):
         self.assertEqual(web.fetch_cmd("hh")[2:4], ["--section", "hh"])
 
 
+class TestFetchResult(TmpRoot):
+    """Итог сбора одной секции: мёртвый источник это ошибка, а не «Новых: 0»"""
+
+    def result(self, summary, code=0):
+        script = f"import sys; print({json.dumps(summary)!r}); sys.exit({code})"
+        job = {"id": "t-1", "action": "fetch", "target": "x", "status": "running", "step": "", "result": "", "log": "state/jobs/t-1.log"}
+        web.run_fetch(job, [sys.executable, "-c", script])
+        return job["status"], job["result"]
+
+    def test_messages(self):
+        status, text = self.result({"new": 0, "failed": ["x"], "errors": {"x": "x: ошибка sitemap: нет сертификата"}})
+        self.assertEqual(status, "error")
+        self.assertIn("нет сертификата", text)
+        status, text = self.result({"new": 2, "failed": [], "errors": {"x": "x: ошибка стр. 2"}})
+        self.assertEqual(status, "done")
+        self.assertIn("Сработало не всё", text)
+        self.assertIn("не отдал", self.result({"new": 0, "failed": [], "errors": {}, "empty": ["x"]})[1])
+        self.assertEqual(self.result({"new": 3, "failed": [], "errors": {}, "empty": []}), ("done", "Новых: 3."))
+        self.assertIn("другой сбор", self.result({}, web.common.FETCH_BUSY)[1])
+
+
+class TestClaudeRights(TmpRoot):
+    """Права claude -p: резюме по симлинку читается, state/ с ключами закрыт, отказы видны в задаче"""
+
+    def cmd(self):
+        with mock.patch.object(web, "claude_status", lambda: {"path": "claude"}):
+            cmd = web.claude_cmd("задание", ["letters/2026-12-14/**"])
+        return {flag: cmd[cmd.index(flag) + 1].split(",") for flag in ("--allowedTools", "--disallowedTools", "--tools")}
+
+    def test_profile_links(self):
+        outside = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="resume-")))
+        self.addCleanup(shutil.rmtree, outside, True)
+        (self.tmp / "profile").mkdir()
+        (self.tmp / "profile" / "rules.md").write_text("правила", encoding="utf-8")
+        for name, target in (("resume-short.md", "резюме.md"), ("bad.md", "a),Edit(b.md"), ("key.pem", "key.pem")):
+            (outside / target).write_text("текст", encoding="utf-8")
+            (self.tmp / "profile" / name).symlink_to(outside / target)
+        (self.tmp / "profile" / "gone.md").symlink_to(outside / "нет.md")
+        allowed = self.cmd()["--allowedTools"]
+        # только .md и .txt с безопасным именем; битая ссылка и имя со скобкой и запятой в права не попадают
+        self.assertEqual(allowed, ["Read(./**)", "Grep(./**)", "Glob(./**)", f"Read(/{outside}/резюме.md)",
+                                   "Edit(./letters/2026-12-14/**)"])
+
+    def test_state_closed(self):
+        self.assertIn("Read(./state/**)", self.cmd()["--disallowedTools"])
+
+    def test_denied_in_job(self):
+        job = {"status": "running", "result": ""}
+        path = str(web.ROOT / "profile" / "resume-short.md")
+        event = {"type": "result", "subtype": "success", "result": "Письмо написано", "permission_denials": [
+            {"tool_name": "Read", "tool_input": {"file_path": path}},
+            {"tool_name": "Grep", "tool_input": {"pattern": ".", "path": "profile/resume-short.md"}}, "мусор", {"tool_input": None}]}
+        web.track_event(job, json.dumps(event))
+        self.assertEqual(job["denied"], ["profile/resume-short.md"])
+        web.track_event(job, json.dumps({"type": "result", "subtype": "success", "result": "ок"}))
+        self.assertEqual(job["denied"], [])
+
+
 class TestUnknownUse(TmpRoot):
     def test_existing_section_with_unknown_collector(self):
         old = {"use": "mycollector", "url": "https://example.com", "n": 1}

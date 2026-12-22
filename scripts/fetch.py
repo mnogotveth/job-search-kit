@@ -2,18 +2,26 @@
 
 Источники лежат в scripts/sources/, реестр в sources/__init__.py.
 Пишет новые вакансии в inbox/<дата>/ по одному md-файлу и index.json.
-Уже виденные хранит в state/seen.json. Ничего никуда не отправляет
+Уже виденные хранит в state/seen.json (прошлая копия рядом, seen.prev.json). Два сбора разом не идут:
+второй выходит с кодом 3. Ничего никуда не отправляет
 """
 import argparse
+import contextlib
 import datetime as dt
 import json
 import pathlib
 import re
+import shutil
 import sys
 import time
 
+try:
+    import fcntl
+except ImportError:  # Windows: без блокировки, остальное работает
+    fcntl = None
+
 # хелперы реэкспортируются для старых скриптов, которые берут их из fetch
-from common import PAUSE, get, http_url, ld_blocks, money, to_text  # noqa: F401
+from common import FETCH_BUSY, PAUSE, get, http_url, ld_blocks, money, to_text, write_atomic  # noqa: F401
 from sources import DETAILS, SOURCES
 
 CODE_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -21,6 +29,59 @@ ROOT = CODE_ROOT  # папка данных: config.json, inbox/, state/ (клю
 # id и источник идут в имя файла inbox/<дата>/<источник>-<id>.md: только буквы, цифры, _ . -
 SAFE_ID = re.compile(r"[\w.-]{1,80}")
 PROBE_TITLE, PROBE_TEXT = 300, 6000  # сколько знаков названия и текста поста проверяет фильтр
+# сборщики ловят сетевые ошибки сами и пишут их в лог: по этим словам узнаём, что источник сработал не весь
+ERROR_RE = re.compile(r"\bошибк[аи]\b|источник упал")
+
+
+@contextlib.contextmanager
+def state_lock(root):
+    """Один сбор за раз: иначе второй прогон затёр бы seen.json первого. Отдаёт False, если сбор уже идёт.
+    Блокировку держит система, и она снимается сама, даже если процесс убили"""
+    if fcntl is None:
+        yield True
+        return
+    (root / "state").mkdir(exist_ok=True)
+    with (root / "state" / "fetch.lock").open("w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def set_aside(path, log):
+    """Битый файл не затираем, а откладываем рядом как <имя>.bad-<время>"""
+    target = path.with_name(f"{path.name}.bad-{dt.datetime.now():%Y%m%d-%H%M%S}")
+    path.replace(target)
+    log(f"{path.name} не читается, отложен как {target.name}")
+
+
+def load_seen(path, log, dry_run=False):
+    """Виденные вакансии. Если seen.json испорчен, берём прошлую копию seen.prev.json. Без неё останавливаемся:
+    с пустым списком все старые вакансии пришли бы заново как новые"""
+    if not path.exists():
+        return {}
+    for src in (path, path.with_name("seen.prev.json")):
+        try:
+            data = json.loads(src.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            if src != path:
+                log("беру прошлую копию seen.prev.json: часть вакансий последнего сбора может прийти ещё раз")
+                if not dry_run:
+                    set_aside(path, log)
+            return data
+    raise SystemExit("state/seen.json испорчен, и копии seen.prev.json нет. Почините файл или удалите его: "
+                     "тогда все вакансии придут заново как новые.")
+
+
+def save_seen(path, seen):
+    path.parent.mkdir(exist_ok=True)
+    if path.exists():
+        shutil.copy2(path, path.with_name("seen.prev.json"))
+    write_atomic(path, json.dumps(seen, ensure_ascii=False, indent=1))
 
 
 def bad_item(item):
@@ -97,6 +158,17 @@ def main():
             parser.error(f"нет папки {args.root}")
 
     log = lambda msg: print(msg, file=sys.stderr)  # noqa: E731
+    if args.dry_run:
+        return collect(args, log)
+    with state_lock(ROOT) as free:
+        if not free:
+            log("Уже идёт другой сбор, дождитесь его конца.")
+            raise SystemExit(FETCH_BUSY)
+        return collect(args, log)
+
+
+def collect(args, log):
+    """Сам сбор. Без --dry-run вызывается под state_lock"""
     # свой config.json лежит вне гита; пока его нет, работаем по примеру
     cfg_path = ROOT / "config.json"
     if not cfg_path.exists():
@@ -104,7 +176,7 @@ def main():
         log("config.json не найден, беру config.example.json (скопируйте его в config.json и настройте под себя)")
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     seen_path = ROOT / "state" / "seen.json"
-    seen = json.loads(seen_path.read_text(encoding="utf-8")) if seen_path.exists() else {}
+    seen = load_seen(seen_path, log, args.dry_run)
 
     # у секции могут быть свои include/exclude (у фриланс-заказов другие слова)
     filters = {}
@@ -119,6 +191,8 @@ def main():
     for name in sorted(sections - keys):
         log(f"--section: секции {name} нет в конфиге (есть: {', '.join(sorted(keys))})")
     candidates = []
+    got = {}  # секция -> сколько отдал сборщик до фильтров
+    errors, empty = {}, []  # секция -> сообщения об ошибках; секции, которые ответили, но ничего не отдали
     no_jobposting = []  # страницы сайтов без вакансии (jsonld): в seen, чтобы не открывать их каждый прогон
     for key, section in cfg.items():
         if not isinstance(section, dict) or section.get("enabled") is False:
@@ -138,11 +212,20 @@ def main():
             re.compile(section.get("filter_include", cfg["include"]), re.I),
             re.compile(section.get("filter_exclude", cfg["exclude"]), re.I),
         )
+
+        def source_log(msg, key=key):
+            log(msg)
+            if ERROR_RE.search(str(msg)):
+                errors.setdefault(key, []).append(one_line(msg)[:300])
+
+        found = []
         try:
-            found = fetch_source(section, log)
+            found = fetch_source(section, source_log)
         except Exception as exc:
-            log(f"{key}: источник упал: {exc}")
-            continue
+            source_log(f"{key}: источник упал: {exc}")
+        if not found and key not in errors:
+            empty.append(key)
+        got[key] = len(found)
         for item in found:
             why = bad_item(item)
             if why:
@@ -232,14 +315,16 @@ def main():
         if index:
             # второй прогон за тот же день дописывает, а не затирает утренний список
             index_path = out_dir / "index.json"
-            old = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else []
+            old = []
+            if index_path.exists():
+                try:
+                    old = json.loads(index_path.read_text(encoding="utf-8"))
+                except ValueError:
+                    set_aside(index_path, log)
             files = {item["file"] for item in index}
             merged = [item for item in old if item.get("file") not in files] + index
-            index_path.write_text(
-                json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8"
-            )
-        seen_path.parent.mkdir(exist_ok=True)
-        seen_path.write_text(json.dumps(seen, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_atomic(index_path, json.dumps(merged, ensure_ascii=False, indent=1))
+        save_seen(seen_path, seen)
 
     by_source = {}
     for item in index:
@@ -252,6 +337,11 @@ def main():
                 "by_source": by_source,
                 "skipped": skipped,
                 "dir": f"inbox/{args.date}",
+                # failed: источник с ошибкой и без единой вакансии, errors: первая ошибка каждой секции,
+                # empty: ответил без ошибок, но ничего не отдал (часто так выглядит смена вёрстки или капча)
+                "failed": [key for key in errors if not got.get(key)],
+                "errors": {key: msgs[0] for key, msgs in errors.items()},
+                "empty": empty,
             },
             ensure_ascii=False,
         )

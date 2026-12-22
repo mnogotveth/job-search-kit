@@ -2068,7 +2068,7 @@ async function pollJobs() {
   renderJobs();
   if (finished.length) {
     await refreshAll();
-    finished.forEach(j => toast(j.status === "done" ? `Готово: ${JOBNAME[j.action]}` : `Не получилось: ${j.result || JOBNAME[j.action]}`, 5000));
+    finished.forEach(j => toast(j.status === "done" ? `Готово${(j.denied || []).length ? ", но агент видел не все файлы" : ""}: ${JOBNAME[j.action]}` : `Не получилось: ${j.result || JOBNAME[j.action]}`, 5000));
     if (S.screen === "letter" && S.letter) {
       const touched = finished.some(j => (j.files || []).includes(S.letter.path));
       if (!S.dirty) openLetter(S.letter.path);
@@ -2092,7 +2092,9 @@ function renderJobs() {
     const letter = j.letter || (j.files || []).find(p => /^letters\/.*\.txt$/.test(p)) || "";
     const link = j.status === "done" ? (letter ? `<a href="#letter/${encodeURIComponent(letter)}">Открыть письмо</a>` : j.action === "fetch" ? `<a href="#feed">К ленте</a>` : j.action === "score" ? `<a href="#feed/${encodeURIComponent(j.target.endsWith(".md") ? j.target : "")}">К ленте</a>` : "") : `<span class="mono">${esc(j.log)}</span>`;
     const outside = (j.outside || []).length ? `<div class="s warn-t">${svg("alert")}Задача изменила файлы вне letters/ и digest/: ${esc(j.outside.slice(0, 3).join(", "))}${j.outside.length > 3 ? " и ещё " + (j.outside.length - 3) : ""}. Проверьте их.</div>` : "";
-    return `<div class="job ${j.status === "done" && !outside ? "ok" : "err"}"><span class="ic">${svg(j.status === "done" && !outside ? "check" : "alert")}</span><div style="min-width:0"><b>${j.status === "done" ? "Готово" : "Ошибка"}: ${JOBNAME[j.action]} · ${t}</b><div class="s">${target}${j.result ? " · " + esc(short(j.result, 140)) : ""}</div>${outside}<div>${link}</div></div><button class="x" data-dismiss="${esc(j.id)}" title="Скрыть">${svg("x")}</button></div>`;
+    const denied = (j.denied || []).length ? `<div class="s warn-t">${svg("alert")}Агенту не дали открыть: ${esc(j.denied.slice(0, 3).join(", "))}${j.denied.length > 3 ? " и ещё " + (j.denied.length - 3) : ""}. Результат мог получиться без этих данных.</div>` : "";
+    const clean = j.status === "done" && !outside && !denied;
+    return `<div class="job ${clean ? "ok" : "err"}"><span class="ic">${svg(clean ? "check" : "alert")}</span><div style="min-width:0"><b>${j.status === "done" ? "Готово" : "Ошибка"}: ${JOBNAME[j.action]} · ${t}</b><div class="s">${target}${j.result ? " · " + esc(short(j.result, 140)) : ""}</div>${outside}${denied}<div>${link}</div></div><button class="x" data-dismiss="${esc(j.id)}" title="Скрыть">${svg("x")}</button></div>`;
   }).join("");
   $$("#jobs [data-dismiss]").forEach(b => b.onclick = () => { dismissed.add(b.dataset.dismiss); sessionStorage.pr_dismissed = JSON.stringify([...dismissed]); renderJobs(); });
   clearInterval(tickT);

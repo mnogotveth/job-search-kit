@@ -1,4 +1,5 @@
-"""Telegram: публичная веб-лента t.me/s/<канал>, последние ~20 постов"""
+"""Telegram: публичная веб-лента t.me/s/<канал>, ~20 постов на страницу. pages (до 10) листает назад через ?before=,
+пока посты свежее days и на странице есть хоть один ещё не виденный"""
 import datetime as dt
 import re
 import time
@@ -50,19 +51,38 @@ def channel_found(page):
 
 def fetch_telegram(cfg, log):
     days = cfg.get("days", 3)
+    pages = max(1, min(int(cfg.get("pages", 1)), 10))
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    seen = cfg.get("_seen") or {}
     items = []
     for channel in cfg.get("channels", []):
         if not isinstance(channel, str) or not CHANNEL_RE.fullmatch(channel):
             log(f"telegram: странное имя канала, пропускаю: {str(channel)[:40]!r}")
             continue
-        try:
-            page = get(f"https://t.me/s/{channel}")
-        except Exception as exc:
-            log(f"telegram {channel}: ошибка {exc}")
-            continue
-        found = parse_posts(page, channel, since)
+        found = []
+        before = None
+        for _ in range(pages):
+            url = f"https://t.me/s/{channel}" + (f"?before={before}" if before else "")
+            try:
+                page = get(url)
+            except Exception as exc:
+                log(f"telegram {channel}: ошибка {exc}")
+                break
+            all_posts = parse_posts(page, channel)
+            found += [p for p in all_posts if dt.datetime.fromisoformat(p["published"]) >= since]
+            time.sleep(PAUSE)
+            ids = [int(p["id"]) for p in all_posts if p["id"].isdigit()]
+            # листаем дальше, только если вся страница свежая и есть куда
+            if not ids or min(ids) <= 1:
+                break
+            if any(dt.datetime.fromisoformat(p["published"]) < since for p in all_posts):
+                break
+            # вся страница уже виденная: дальше то, что забрал прошлый прогон
+            if all(f"tg-{channel}:{p['id']}" in seen for p in all_posts):
+                break
+            before = min(ids)
+        seen_ids = set()
+        found = [p for p in found if not (p["id"] in seen_ids or seen_ids.add(p["id"]))]
         items += found
         log(f"telegram {channel}: {len(found)} постов за {days} дн.")
-        time.sleep(PAUSE)
     return items

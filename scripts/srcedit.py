@@ -202,7 +202,7 @@ SCHEMAS = {
     "careerspace": {"paths": v_list(v_path, 0, 50), "title_re": v_regex},
     "wellfound": {"roles": v_list(SLUG, 0, 50), "pages": v_int(1, 50), "check_details": v_bool, "allow_re": v_regex,
                   "title_re": v_regex},
-    "telegram": {"channels": v_list(v_channel, 0, 200)},
+    "telegram": {"channels": v_list(v_channel, 0, 200), "pages": v_int(1, 10)},
     "kwork": {"pause": v_num(0, 60), "max_created_days": v_int(1, 365), "trusted_categories": v_list(v_str(20), 0, 50),
               "queries": QUERIES, "include": v_regex, "exclude": v_regex},
     "flru": {"max_pages": v_int(1, 10), "kinds": v_list(v_str(40), 0, 10), "urls": v_list(v_url(), 0, 30),

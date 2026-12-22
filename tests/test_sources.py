@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import common  # noqa: E402
 import srcedit  # noqa: E402
 import web  # noqa: E402
-from sources import jsonld, rss  # noqa: E402
+from sources import jsonld, rss, telegram  # noqa: E402
 
 POSTING = {
     "@context": "https://schema.org", "@type": "JobPosting",
@@ -245,6 +245,60 @@ class TestRss(unittest.TestCase):
         self.assertEqual(rss.parse_date("2026-12-01"), "2026-12-01T00:00:00")
         items = [{"published": "2000-01-01T00:00:00+00:00"}, {"published": ""}, {"published": "2999-01-01T00:00:00"}]
         self.assertEqual(len(rss.fresh(items, 3)), 2)
+
+
+class TestTelegramPages(unittest.TestCase):
+    @staticmethod
+    def page(first, last, start):
+        import datetime as dt
+        posts = []
+        for n in range(first, last + 1):
+            when = (start - dt.timedelta(days=last - n)).isoformat()
+            posts.append(f'<div data-post="chan_x/{n}"><div class="tgme_widget_message_text">Python {n}</div>'
+                         f'<time datetime="{when}"></time></div>')
+        return "".join(posts)
+
+    def test_pages_go_back_until_old(self):
+        import datetime as dt
+        now = dt.datetime.now(dt.timezone.utc)
+        pages = {"https://t.me/s/chan_x": self.page(21, 30, now),
+                 "https://t.me/s/chan_x?before=21": self.page(11, 20, now - dt.timedelta(days=10)),
+                 "https://t.me/s/chan_x?before=11": self.page(1, 10, now - dt.timedelta(days=20))}
+        calls = []
+        def fake_get(url):
+            calls.append(url)
+            return pages[url]
+        with mock.patch.object(telegram, "get", fake_get), mock.patch.object(telegram, "PAUSE", 0):
+            items = telegram.fetch_telegram({"channels": ["chan_x"], "days": 14, "pages": 5}, lambda m: None)
+        self.assertEqual(calls, ["https://t.me/s/chan_x", "https://t.me/s/chan_x?before=21"])
+        self.assertEqual(sorted(int(i["id"]) for i in items), list(range(17, 31)))
+
+    def test_stops_on_seen_page(self):
+        import datetime as dt
+        now = dt.datetime.now(dt.timezone.utc)
+        hour = dt.timedelta(hours=1)
+        pages = {"https://t.me/s/chan_x": self.page(21, 22, now), "https://t.me/s/chan_x?before=21": self.page(19, 20, now - hour),
+                 "https://t.me/s/chan_x?before=19": self.page(17, 18, now - 2 * hour)}
+        calls = []
+        def fake_get(url):
+            calls.append(url)
+            return pages[url]
+        # 19 и 20 забрал прошлый прогон: эту страницу ещё читаем, а дальше не листаем
+        seen = {"tg-chan_x:19": {}, "tg-chan_x:20": {}, "tg-other:17": {}}
+        with mock.patch.object(telegram, "get", fake_get), mock.patch.object(telegram, "PAUSE", 0):
+            telegram.fetch_telegram({"channels": ["chan_x"], "days": 14, "pages": 3, "_seen": seen}, lambda m: None)
+        self.assertEqual(calls, ["https://t.me/s/chan_x", "https://t.me/s/chan_x?before=21"])
+
+    def test_one_page_by_default(self):
+        import datetime as dt
+        now = dt.datetime.now(dt.timezone.utc)
+        calls = []
+        def fake_get(url):
+            calls.append(url)
+            return self.page(21, 30, now)
+        with mock.patch.object(telegram, "get", fake_get), mock.patch.object(telegram, "PAUSE", 0):
+            telegram.fetch_telegram({"channels": ["chan_x"], "days": 30}, lambda m: None)
+        self.assertEqual(calls, ["https://t.me/s/chan_x"])
 
 
 class TestFilterWords(unittest.TestCase):
@@ -1082,6 +1136,52 @@ class TestFetchMain(MockSiteCase):
         self.run_fetch(cfg, "--section", "fake_freelance,nope", "--dry-run")
         self.assertEqual(self.calls, ["fake_freelance"])
         self.assertFalse((self.tmp / "state" / "seen.json").exists())
+
+    def test_broken_sources_in_summary(self):
+        def dead(cfg, log):
+            log("dead: ошибка https://dead.example.com: certificate verify failed")
+            return []
+
+        def partly(cfg, log):
+            log("partly: ошибка https://x.example.com/2: timed out")
+            return [{"source": "p", "id": "1", "title": "Python dev", "url": "https://x.example.com/1", "text": "т"}]
+
+        def crash(cfg, log):
+            raise RuntimeError("всё плохо")
+        sources = {"dead": (dead, None), "partly": (partly, None), "crash": (crash, None), "quiet": (lambda c, log: [], None)}
+        res = self.run_fetch({k: {} for k in sources}, sources=sources)
+        self.assertEqual(sorted(res["failed"]), ["crash", "dead"])
+        self.assertEqual(sorted(res["errors"]), ["crash", "dead", "partly"])
+        self.assertIn("certificate", res["errors"]["dead"])
+        self.assertEqual(res["empty"], ["quiet"])
+        self.assertEqual(res["new"], 1)
+
+    def test_second_run_refused(self):
+        with self.fetch.state_lock(self.tmp) as free:
+            self.assertTrue(free)
+            with self.assertRaises(SystemExit) as stop:
+                self.run_fetch({"fake": {}})
+            self.assertEqual(stop.exception.code, common.FETCH_BUSY)
+            self.run_fetch({"fake": {}}, "--dry-run")  # dry-run состояние не пишет, ему можно
+        self.assertEqual(self.run_fetch({"fake": {}})["new"], 2)  # после первого сбора блокировка снята
+
+    def test_broken_seen(self):
+        cfg = {"fake": {}}
+        self.run_fetch(cfg)
+        self.run_fetch(cfg)  # второй прогон кладёт прошлую копию seen.prev.json
+        path = self.tmp / "state" / "seen.json"
+        whole = self.seen()
+        path.write_bytes(path.read_bytes()[:40])
+        self.assertEqual(self.run_fetch(cfg)["new"], 0)
+        self.assertEqual(self.seen(), whole)
+        self.assertEqual(len(list(path.parent.glob("seen.json.bad-*"))), 1)
+        # копии нет: останавливаемся, а не тащим всё заново
+        path.with_name("seen.prev.json").unlink()
+        path.write_text("{", encoding="utf-8")
+        with self.assertRaises(SystemExit) as stop:
+            self.run_fetch(cfg)
+        self.assertIn("seen.json", str(stop.exception.code))
+        self.assertEqual(path.read_text(encoding="utf-8"), "{")
 
     def test_no_jobposting_pages_in_seen(self):
         Site.routes["/cats"] = (200, {}, '<a href="/vacancy/1">Один</a><a href="/vacancy/cat">Категория</a>')

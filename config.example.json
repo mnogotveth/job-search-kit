@@ -123,6 +123,7 @@
   "check_details": true
  },
  "telegram": {
+  "pages": 5,
   "channels": [
    "job_python",
    "PersMarketJobs",

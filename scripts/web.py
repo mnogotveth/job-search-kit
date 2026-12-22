@@ -94,6 +94,8 @@ LETTER_NAME = r"[\w.-]{1,120}\.txt"
 EDITABLE_RE = re.compile(r"letters/\d{4}-\d{2}-\d{2}/" + LETTER_NAME)
 # маска для --allowedTools: путь из безопасных символов, в конце можно /**
 SAFE_GLOB_RE = re.compile(r"[\w.-]+(?:/[\w.-]+)*(?:/\*\*)?")
+# абсолютный путь для маски Read(...): те же безопасные символы и буквы с отдельным знаком (й, ё на macOS)
+SAFE_ABS_RE = re.compile(r"(?:/[\w.\u0300-\u036f-]+)+")
 DEMO = {"on": False, "src": None}  # --demo работает с временной копией examples/demo
 
 # пути к данным: по умолчанию корень репозитория, --root/--demo меняют
@@ -1795,6 +1797,15 @@ def run_fetch(job, cmd):
                 job["status"] = "done"
                 job["result"] = (f"Новых: {n}" + (f", отсеяно фильтром {skipped.get('filter', 0)}" if skipped.get("filter") else "")
                                  + (f", уже видели {skipped.get('seen', 0)}" if skipped.get("seen") else "") + ".")
+                error = (summary.get("errors") or {}).get(job["target"])
+                if job["target"] in (summary.get("failed") or []):
+                    job["status"], job["result"] = "error", "источник не сработал: " + public_error(error)
+                elif error:
+                    job["result"] += " Сработало не всё: " + public_error(error)
+                elif job["target"] in (summary.get("empty") or []):
+                    job["result"] += " Источник ответил, но не отдал ни одной вакансии."
+            elif proc.returncode == common.FETCH_BUSY:
+                job["status"], job["result"] = "error", "уже идёт другой сбор, дождитесь его конца"
             else:
                 job["status"] = "error"
                 job["result"] = f"сборщик завершился с кодом {proc.returncode}, подробности в {job['log']}"
@@ -2387,12 +2398,26 @@ GUARDED = ("scripts", ".claude", "profile", "examples")
 GUARDED_FILES = ("CLAUDE.md", "README.md", "config.json", "config.example.json", "tracker.csv", "Вакансии.command")
 
 
+def profile_link_reads():
+    """Маски чтения для файлов профиля, которые лежат в другой папке (в profile/ симлинк). Claude Code разрешает
+    чтение по ссылке, только если разрешён и файл, на который она ведёт: без этого агент не увидел бы резюме"""
+    out = []
+    for path in sorted(PROFILE.iterdir()) if PROFILE.is_dir() else []:
+        if not path.is_symlink() or path.suffix not in (".md", ".txt") or not path.is_file():
+            continue
+        target = str(path.resolve())
+        if SAFE_ABS_RE.fullmatch(target) and ".." not in target.split("/"):
+            out.append(f"Read(/{target})")  # //путь в правилах Claude Code это путь от корня диска
+    return out
+
+
 def claude_cmd(prompt, edit_globs, max_turns=40):
     """Команда запуска Claude Code. Инструменты только файловые (--tools), без Bash и сети;
     правка разрешена только по маскам edit_globs (Edit(...) покрывает и Write), остальное
     в режиме dontAsk отклоняется без вопросов. MCP-серверы пользователя не подключаем.
     В промпте только пути к файлам: текст вакансии агент читает сам, в argv его нет.
-    Чтение (Read, Grep, Glob) тоже только внутри корня данных (./**), вне его отказ.
+    Чтение (Read, Grep, Glob) тоже только внутри корня данных (./**), вне его отказ. Исключение: файлы, на которые
+    ведут симлинки из profile/. Папка state/ закрыта: там ключи API, агенту они не нужны.
     Потолки: ходов (--max-turns) и денег (--max-budget-usd), сессия не сохраняется на диск"""
     for g in edit_globs:
         # маски склеиваются через запятую: запятая, скобка, звёздочка или пробел в имени дали бы агенту
@@ -2400,12 +2425,12 @@ def claude_cmd(prompt, edit_globs, max_turns=40):
         if not SAFE_GLOB_RE.fullmatch(g) or ".." in g:
             raise ValueError("недопустимое имя файла для задачи ИИ")
     # читать только внутри папки данных: без маски Read открыл бы и ~/.ssh
-    allowed = ["Read(./**)", "Grep(./**)", "Glob(./**)"] + [f"Edit(./{g})" for g in edit_globs]
+    allowed = ["Read(./**)", "Grep(./**)", "Glob(./**)"] + profile_link_reads() + [f"Edit(./{g})" for g in edit_globs]
     return [claude_status()["path"], "-p", prompt,
             "--tools", "Read,Grep,Glob,Write,Edit",
             "--permission-mode", "dontAsk",
             "--allowedTools", ",".join(allowed),
-            "--disallowedTools", "Bash,WebFetch,WebSearch",
+            "--disallowedTools", "Bash,WebFetch,WebSearch,Read(./state/**)",
             "--strict-mcp-config",
             "--max-turns", str(max_turns),
             "--max-budget-usd", MAX_BUDGET_USD,
@@ -2708,6 +2733,19 @@ def timeout_job(job, message="Остановлено: дольше 15 минут
         proc.kill()
 
 
+def denied_paths(denials):
+    """Что агенту не дали прочитать или записать: задача при этом может закончиться «успешно», но без этих данных
+    (письмо без резюме), поэтому интерфейс показывает список"""
+    out = []
+    for d in denials if isinstance(denials, list) else []:
+        inp = d.get("tool_input") if isinstance(d, dict) else None
+        what = str((inp or {}).get("file_path") or (inp or {}).get("path") or "") if isinstance(inp, dict) else ""
+        what = what.replace(str(ROOT) + "/", "")
+        if what and what not in out:
+            out.append(public_error(what)[:200])
+    return out[:10]
+
+
 def track_event(job, line):
     try:
         ev = json.loads(line)
@@ -2726,6 +2764,7 @@ def track_event(job, line):
                 job["step"] = "думает"
     elif ev.get("type") == "result":
         job["result"] = str(ev.get("result") or "")[:800]
+        job["denied"] = denied_paths(ev.get("permission_denials"))
         stop = {"error_max_turns": "Остановлено: агент сделал больше ходов, чем разрешено (--max-turns).",
                 "error_max_budget_usd": f"Остановлено: задача упёрлась в потолок расходов {MAX_BUDGET_USD} $ (--max-budget-usd)."}
         if ev.get("subtype") in stop:
