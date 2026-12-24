@@ -2,6 +2,8 @@
  "days": 3,
  "max_details": 150,
  "max_age_days": 14,
+ "dedup_days": 30,
+ "source_rank": ["hh", "habr", "getmatch", "geekjob", "site", "persmarket", "careerspace", "workaem", "kwork", "flru", "freelanceru", "telegram", "rss", "hirehi", "unjobs", "wellfound", "jobtoo"],
  "include": "python|django|fastapi|backend|back-end|бэкенд|бекенд|питон|bekend|piton|dzhango",
  "exclude": "\\bqa\\b|тестиров|automation|автотест|аналитик|analyst|data scien|data engineer|ml engineer|преподава|наставник|ментор|teacher|tutor|1с|1c|devops|sre\\b|frontend|front-end|фронтенд|ios|android",
  "hh": {

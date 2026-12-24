@@ -56,6 +56,7 @@ import rubric  # noqa: E402  рубрика баллов v1: итог по ос�
 import llm  # noqa: E402  своя нейросеть: OpenAI-совместимый API и Anthropic
 import aitasks  # noqa: E402  задачи ИИ без инструментов: оценка, письмо, проверка фактов
 import common  # noqa: E402  public_fetch: проверка своих сайтов без локальных и частных адресов
+import dedup  # noqa: E402  копии одной вакансии: порядок площадок source_rank
 import lettertpl  # noqa: E402  черновик письма по шаблону в режиме «без ИИ»
 import srcedit  # noqa: E402  редактор источников: схема config.json, фильтры словами, проверки
 UI_DIR = CODE_ROOT / "scripts" / "ui"
@@ -471,15 +472,20 @@ def day_scores(date):
     return cached("scores:" + date, files, calc)
 
 
-def day_top(rows, md_top):
+def day_top(rows, md_top, index):
     """Файлы с пометкой «топ»: у записей с осями по текущим весам (как rubric.top_lists),
-    у старых записей и заказов из строк TOP в scores.md"""
+    у старых записей и заказов из строк TOP в scores.md. Копии, убранные из index.json, мест не занимают"""
+    items = {i.get("file"): i for i in index if isinstance(i, dict)}
     live = []
     for file, row in rows.items():
-        res = rubric_result(row)
+        res = rubric_result(row) if file in items else None
         if res:
+            flags = as_list(row.get("flags"))
+            if items[file].get("copies"):
+                # агент пометил дублем каждую копию, а осталась одна: пометка больше не нужна
+                flags = [f for f in flags if not f.lower().startswith("дубль")]
             live.append({"file": file, "axes": row["axes"], "score": res["score"], "verdict": res["verdict"],
-                         "base": res["base"], "flags": row.get("flags")})
+                         "base": res["base"], "flags": flags})
     top = {f for f in md_top if not rubric.has_axes(rows.get(f))}
     return top | set(rubric.top_lists(live)[0])
 
@@ -552,12 +558,19 @@ def letters_index():
     return out
 
 
+def copies_of(item):
+    """Копии вакансии с других площадок, которые убрал из ленты dedup.py"""
+    copies = item.get("copies")
+    return [c for c in copies if isinstance(c, dict)] if isinstance(copies, list) else []
+
+
 def letters_for(item, index):
-    base = f"{item['source']}-{item['id']}"
+    """Письма вакансии, в том числе написанные под копию с другой площадки"""
+    bases = [f"{i.get('source')}-{i.get('id')}" for i in (item, *copies_of(item))]
     found = []
     for stem, paths in index.items():
         s = stem[len("zakaz-"):] if stem.startswith("zakaz-") else stem
-        if s == base or s.startswith(base + "-"):
+        if any(s == base or s.startswith(base + "-") for base in bases):
             found += paths
     return found
 
@@ -705,13 +718,14 @@ def row_key(row, col):
     return cell(row, col, "компания") + "|" + cell(row, col, "роль")
 
 
-def find_row(header, rows, url="", letters=(), rowkey=""):
-    """Строка трекера по ссылке, по пути к письму или по «компания|роль»"""
+def find_row(header, rows, url="", letters=(), rowkey="", copy_urls=()):
+    """Строка трекера по ссылке (своей, потом копий), по пути к письму или по «компания|роль»"""
     col = {name: i for i, name in enumerate(header)}
-    url, letters = (url or "").strip(), set(letters or ())
-    if url:
-        for row in rows:
-            if cell(row, col, "ссылка") == url:
+    letters = set(letters or ())
+    for link in (url, *copy_urls):
+        link = (link or "").strip()
+        for row in rows if link else ():
+            if cell(row, col, "ссылка") == link:
                 return row
     if letters:
         for row in rows:
@@ -740,7 +754,7 @@ def update_app(payload):
             if name not in header:
                 header.append(name)
         col = {name: i for i, name in enumerate(header)}
-        row = find_row(header, rows, url, letters, payload.get("rowkey", ""))
+        row = find_row(header, rows, url, letters, payload.get("rowkey", ""), copy_urls(url))
         today = dt.date.today()
         if row is None:
             if not status and not notes:
@@ -818,8 +832,24 @@ def inbox_days():
     return sorted((p for p in INBOX.glob("*") if is_inbox_day(p)), reverse=True) if INBOX.exists() else []
 
 
+def best_link(item, order, applied_url=""):
+    """Куда вести кнопку «Открыть»: лучшая по source_rank площадка из копий, а после отклика та,
+    что записана в трекере"""
+    links = [{"source": str(i.get("source") or ""), "url": str(i.get("url") or "")} for i in (item, *copies_of(item))]
+    own = next((x for x in links if applied_url and x["url"].strip() == applied_url), None)
+    return own or min((x for x in links if x["url"]), key=lambda x: dedup.rank(x["source"], order), default=links[0])
+
+
+def copy_urls(url):
+    """Ссылки той же вакансии на других площадках: отклик мог быть записан по любой из них"""
+    by_base, by_url = inbox_map()
+    item = by_base.get(by_url.get(url, ""), {}) if url else {}
+    return [u for u in (item.get("url"), *(c.get("url") for c in copies_of(item))) if u and u != url]
+
+
 def inbox_map():
-    by_base, by_url = {}, {}
+    """({источник-id: вакансия}, {ссылка: источник-id}). Копии ведут на главную вакансию"""
+    by_base, by_url, copies = {}, {}, []
     for day_dir in sorted(inbox_days()):
         for item in read_json(day_dir / "index.json", []):
             if not isinstance(item, dict):
@@ -828,6 +858,11 @@ def inbox_map():
             by_base[base] = {**item, "date": day_dir.name, "kind": kind_of(item)}
             if item.get("url"):
                 by_url[item["url"].strip()] = base
+            copies += [(c, base) for c in copies_of(item)]
+    for c, base in copies:
+        by_base.setdefault(f"{c.get('source')}-{c.get('id')}", by_base[base])
+        if c.get("url"):
+            by_url.setdefault(str(c["url"]).strip(), base)
     return by_base, by_url
 
 
@@ -841,8 +876,9 @@ def letter_groups(by_base):
             continue
         path_rel, stem = rel(path), path.stem
         parts = (stem[len("zakaz-"):] if stem.startswith("zakaz-") else stem).split("-")
-        base = next(("inbox:" + "-".join(parts[:i]) for i in range(2, len(parts) + 1)
-                     if "-".join(parts[:i]) in by_base), None)
+        item = next((by_base["-".join(parts[:i])] for i in range(2, len(parts) + 1) if "-".join(parts[:i]) in by_base), None)
+        # письмо под копию идёт в отклик главной вакансии
+        base = f"inbox:{item.get('source')}-{item.get('id')}" if item else None
         base = base or SUFFIX_RE.sub("", stem) or stem
         groups.setdefault(base, []).append(path_rel)
         path_base[path_rel] = base
@@ -945,11 +981,13 @@ def all_items():
     ui = read_json(UI_STATE, {})
     letters = letters_index()
     skills = profile_skills()
+    cfg, _ = config_data()
+    order = dedup.rank_order(cfg if isinstance(cfg, dict) else {})
     items = []
     for day_dir in inbox_days():
         index = read_json(day_dir / "index.json", [])
         day_rows, analysis, md_top = day_scores(day_dir.name)
-        top = day_top(day_rows, md_top)
+        top = day_top(day_rows, md_top, index)
         for item in index:
             if not isinstance(item, dict):
                 continue
@@ -957,7 +995,8 @@ def all_items():
             kind = kind_of(item)
             sc, row_sc = score_info(file, kind, skills)
             item_letters = letters_for(item, letters) if item.get("id") else []
-            row = find_row(header, rows, item.get("url"), item_letters)
+            copies = copies_of(item)
+            row = find_row(header, rows, item.get("url"), item_letters, copy_urls=[c.get("url") for c in copies])
             st = dict(zip(header, row)) if row else {}
             status = st.get("статус", "")
             items.append({
@@ -965,6 +1004,8 @@ def all_items():
                                                  "formats", "experience", "published", "url", "file", "section")},
                 "date": day_dir.name,
                 "kind": kind,
+                "copies": [{k: str(c.get(k) or "") for k in ("source", "title", "company", "url", "date")} for c in copies],
+                "open": best_link(item, order, st.get("ссылка", "").strip() if status not in NOT_APPLIED else ""),
                 **sc,
                 "top": file in top,
                 "has_analysis": file in analysis,
@@ -1796,7 +1837,8 @@ def run_fetch(job, cmd):
                 n, skipped = summary.get("new", 0), summary.get("skipped") or {}
                 job["status"] = "done"
                 job["result"] = (f"Новых: {n}" + (f", отсеяно фильтром {skipped.get('filter', 0)}" if skipped.get("filter") else "")
-                                 + (f", уже видели {skipped.get('seen', 0)}" if skipped.get("seen") else "") + ".")
+                                 + (f", уже видели {skipped.get('seen', 0)}" if skipped.get("seen") else "")
+                                 + (f", копий склеено {skipped.get('copies', 0)}" if skipped.get("copies") else "") + ".")
                 error = (summary.get("errors") or {}).get(job["target"])
                 if job["target"] in (summary.get("failed") or []):
                     job["status"], job["result"] = "error", "источник не сработал: " + public_error(error)

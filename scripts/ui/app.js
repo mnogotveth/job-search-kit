@@ -131,7 +131,7 @@ const jobFor = (action, target) => S.jobs.find(j => j.status === "running" && j.
 
 /* ---------- загрузка ---------- */
 async function loadSummary() { S.sum = await api("/api/summary"); S.statuses = S.sum.statuses; }
-async function loadItems() { const d = await api("/api/items"); S.items = d.items; S.statuses = d.statuses; }
+async function loadItems() { const d = await api("/api/items"); S.items = d.items.map(i => ({...i, copies: i.copies || [], open: i.open || {source: i.source, url: i.url}})); S.statuses = d.statuses; }
 async function loadApps() { const d = await api("/api/apps"); S.apps = d.apps; }
 async function refreshAll() {
   await Promise.all([loadSummary(), loadItems(), loadApps()]);
@@ -294,6 +294,12 @@ function shortSal(s) {
   return short(s, 24);
 }
 const when = i => dshort(isDay(i.published) ? i.published : i.date);
+/* копии вакансии с других площадок (dedup.py): в ленте одна карточка, остальные ссылками */
+const copySrcs = i => [...new Set(i.copies.map(c => srcLabel(srcName(c))))].join(", ");
+function copiesLine(i) {
+  const links = [i, ...i.copies].filter(c => safeUrl(c.url) && c.url !== i.open.url).map(c => `<a href="${esc(safeUrl(c.url))}" target="_blank" rel="noopener noreferrer" title="${esc([c.title, c.company].filter(Boolean).join(" · "))}">${esc(srcLabel(srcName(c)))}${c.date ? ` <small>${esc(dshort(c.date))}</small>` : ""}</a>`);
+  return links.length ? `<div class="copies"><span>Ещё на:</span>${links.join("")}</div>` : "";
+}
 function card(i) {
   const c = vcls(i.verdict), applied = vacApplied(i), chips = [];
   if (i.kind === "заказ") chips.push(`<span class="st-chip order">заказ</span>`);
@@ -303,6 +309,7 @@ function card(i) {
   if (i.remind && i.remind <= todayISO() && i.status === "откликнулся") chips.push(`<span class="st-chip hot">напомнить</span>`);
   if (i.letters.length && !applied) chips.push(`<span class="st-chip">${svg("pen")}письмо готово</span>`);
   if (i.company_applied) chips.push(`<span class="st-chip hot">сюда уже был отклик</span>`);
+  if (i.copies.length) chips.push(`<span class="st-chip" title="Та же вакансия: ${esc(copySrcs(i))}">ещё на ${i.copies.length} ${plural(i.copies.length, "странице", "страницах", "страницах")}</span>`);
   if (i.rubric && /низк/i.test(i.confidence || "")) chips.push(`<span class="st-chip" title="Мало данных в вакансии: балл может сильно измениться">оценка неуверенная</span>`);
   const meta = [i.company || "компания не указана", short(i.formats, 42), short(i.city, 30)].filter(x => x && x !== "-");
   return `<div class="vc ${S.sel === i.file ? "sel" : ""} ${c === "no" || c === "sus" ? "dim" : ""} ${i.seen ? "seen" : "unseen"}" data-f="${esc(i.file)}"><span class="new" title="Новая"></span>
@@ -441,7 +448,8 @@ function renderDetail(i, d, keepScroll) {
      <div class="metas">${metas}</div>
     </div></div>
    ${rubricBlock(d.rubric, i.score)}
-   <div class="dact">${letterBtn}${i.in_tracker ? "" : `<button class="btn" data-a="track">${svg("bookmark")}В трекер</button>`}<button class="btn" data-a="hide">${svg(i.hidden ? "eye" : "eyeoff")}${i.hidden ? "Вернуть" : "Скрыть"}</button><span class="sp"></span>${safeUrl(i.url) ? `<a class="btn ghost" href="${esc(safeUrl(i.url))}" target="_blank" rel="noopener noreferrer">${svg("ext")}Открыть на ${esc(srcOn(src))}</a>` : ""}</div>
+   <div class="dact">${letterBtn}${i.in_tracker ? "" : `<button class="btn" data-a="track">${svg("bookmark")}В трекер</button>`}<button class="btn" data-a="hide">${svg(i.hidden ? "eye" : "eyeoff")}${i.hidden ? "Вернуть" : "Скрыть"}</button><span class="sp"></span>${safeUrl(i.open.url) ? `<a class="btn ghost" href="${esc(safeUrl(i.open.url))}" target="_blank" rel="noopener noreferrer">${svg("ext")}Открыть на ${esc(srcOn(srcName(i.open)))}</a>` : ""}</div>
+   ${copiesLine(i)}
    <div id="genHint"></div>
    ${i.company_applied ? `<div class="warnline">${svg("alert")}В эту компанию уже был отклик. Посмотрите на экране «Отклики».</div>` : ""}
    <div class="dsec"><div class="sect-t">Почему ${i.score != null ? fmt(i.score) : "без балла"}</div><p class="why">${esc(why)}</p><div class="who">${who}${scoreBtn}</div></div>
@@ -518,7 +526,7 @@ async function itemAction(i, a) {
 }
 async function setItemStatus(i, body, quiet) {
   try {
-    const row = await api("/api/status", {url: i.url, letters: i.letters, title: i.title, company: i.company, source: i.source, ...body});
+    const row = await api("/api/status", {url: i.open.url, letters: i.letters, title: i.title, company: i.company, source: i.open.source, ...body});
     if (row && Object.keys(row).length) {
       i.status = row["статус"] || ""; i.remind = row["напомнить"] || ""; i.notes = row["заметки"] || "";
       i.applied_date = vacApplied(i) ? row["дата"] || "" : ""; i.in_tracker = true;

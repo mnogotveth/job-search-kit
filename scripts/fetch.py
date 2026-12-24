@@ -2,7 +2,8 @@
 
 Источники лежат в scripts/sources/, реестр в sources/__init__.py.
 Пишет новые вакансии в inbox/<дата>/ по одному md-файлу и index.json.
-Уже виденные хранит в state/seen.json (прошлая копия рядом, seen.prev.json). Два сбора разом не идут:
+Уже виденные хранит в state/seen.json (прошлая копия рядом, seen.prev.json). Копии одной вакансии
+с разных площадок склеивает dedup.py: в ленте одна, остальные ссылками в её поле copies. Два сбора разом не идут:
 второй выходит с кодом 3. Ничего никуда не отправляет
 """
 import argparse
@@ -21,6 +22,7 @@ except ImportError:  # Windows: без блокировки, остальное 
     fcntl = None
 
 # хелперы реэкспортируются для старых скриптов, которые берут их из fetch
+import dedup
 from common import FETCH_BUSY, PAUSE, get, http_url, ld_blocks, money, to_text, write_atomic  # noqa: F401
 from sources import DETAILS, SOURCES
 
@@ -137,6 +139,27 @@ def render(item, text):
     if item.get("letter_required"):
         head.append("- Сопроводительное обязательно: да")
     return "\n".join(head) + "\n\n## Текст вакансии\n\n" + (text or "(текст не получен)") + "\n"
+
+
+def merge_copies(cfg, ready, date):
+    """Склейка копий: новые между собой и с вакансиями из ленты за dedup_days дней.
+    Отдаёт (что писать, [(копия, главная)], {дата: index.json} с дописанными copies)"""
+    window = dedup.dedup_days(cfg)
+    if not window or not ready:
+        return ready, [], {}
+    since = (dt.date.fromisoformat(date) - dt.timedelta(days=window)).isoformat()
+    days = dedup.load_days(ROOT, since)
+    # заново собранный файл заменит старую запись, сам с собой его не сравниваем
+    files = {item["file"] for item, _ in ready}
+    known = [d for d in dedup.load_docs(ROOT, days, known=True) if d.item["file"] not in files]
+    order, copied = dedup.rank_order(cfg), []
+    for group in dedup.find_groups(known + [dedup.Doc(item, text, date) for item, text in ready]):
+        main_doc = dedup.pick_main(group, order)
+        copies = [d for d in group if d is not main_doc and not d.known]
+        dedup.attach(main_doc, copies, order)
+        copied += [(d, main_doc) for d in copies]
+    gone = {d.item["file"] for d, _ in copied}
+    return [(item, text) for item, text in ready if item["file"] not in gone], copied, days
 
 
 def main():
@@ -270,7 +293,7 @@ def collect(args, log):
     # Что не влезло, в seen не пишется и придёт в следующий прогон
     budget = cfg.get("max_details", 80)
     out_dir = ROOT / "inbox" / args.date
-    index = []
+    ready = []  # [(вакансия, текст)]: пишем после склейки копий, для неё нужны все тексты сразу
     for item in fresh:
         text = item.pop("text", "")
         detail = DETAILS.get(item["source"])
@@ -294,8 +317,19 @@ def collect(args, log):
                     "title": item["title"],
                 }
             continue
-        name = f"{item['source']}-{item['id']}.md"
-        item["file"] = f"inbox/{args.date}/{name}"
+        item["file"] = f"inbox/{args.date}/{item['source']}-{item['id']}.md"
+        ready.append((item, text))
+
+    ready, copied, days = merge_copies(cfg, ready, args.date)
+    if copied:
+        skipped["copies"] = len(copied)
+        if not args.dry_run:
+            for doc, main_doc in copied:
+                seen[f"{doc.source}:{doc.item['id']}"] = {"date": args.date, "status": "copy", "title": doc.item["title"],
+                                                          "of": main_doc.item["file"]}
+    index = []
+    for item, text in ready:
+        name = item["file"].rsplit("/", 1)[-1]
         if not args.dry_run:
             # одна кривая вакансия не должна ронять прогон до записи seen.json и index.json
             try:
@@ -312,11 +346,14 @@ def collect(args, log):
         index.append(item)
 
     if not args.dry_run:
-        if index:
+        # копии вакансий, которые уже были в ленте в прошлые дни, дописаны им в copies
+        for day in sorted({main_doc.date for _, main_doc in copied if main_doc.known} - {args.date}):
+            dedup.write_index(ROOT, day, days[day])
+        if index or any(main_doc.known and main_doc.date == args.date for _, main_doc in copied):
             # второй прогон за тот же день дописывает, а не затирает утренний список
             index_path = out_dir / "index.json"
-            old = []
-            if index_path.exists():
+            old = days.get(args.date, [])
+            if index_path.exists() and args.date not in days:
                 try:
                     old = json.loads(index_path.read_text(encoding="utf-8"))
                 except ValueError:
